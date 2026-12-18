@@ -1,0 +1,90 @@
+export type Competency = {
+  id: string;
+  name: string;
+  expectation: string;
+  below: string;
+  meets: string;
+  exceeds: string;
+  weight: number;
+};
+export type Question = {
+  id: string;
+  text: string;
+  verbatim: boolean;
+  expected_seconds: number;
+};
+export type Plan = {
+  role: string;
+  level: string;
+  context: string;
+  duration_seconds: number;
+  language: "en";
+  competencies: Competency[];
+  qualifications: string[];
+  questions: Question[];
+  difficulty: string;
+  tone: string;
+  follow_up_depth: number;
+  guidance: string;
+};
+export type Interview = {
+  id: string;
+  draft: Plan;
+  share_token: string | null;
+  is_open: boolean;
+  attempt_count: number;
+  published_version: number | null;
+  attempts?: Attempt[];
+  versions?: { id: string; number: number }[];
+};
+export type Turn = {
+  id: string;
+  speaker: string;
+  text: string;
+  heard_text: string;
+  elapsed_ms: number;
+  delivery: string;
+  metadata: Record<string, unknown>;
+};
+export type Evidence = {
+  turn_id: string;
+  quote: string;
+  supports: string;
+  kind: "supporting" | "conflicting";
+};
+export type Assessment = {
+  competency_id: string;
+  rating: string;
+  coverage: string;
+  summary: string;
+  evidence: Evidence[];
+  next_question: string;
+};
+export type Report = {
+  summary: string;
+  strengths: string[];
+  gaps: string[];
+  assessments: Assessment[];
+  qualifications: Record<string, string>[];
+  needs_review: string[];
+};
+export type Metric = {
+  name: string;
+  value: number;
+  kind: string;
+  turn_id?: string;
+};
+export type Attempt = {
+  id: string;
+  status: string;
+  plan_version_id: string;
+  plan_number?: number;
+  plan: Plan;
+  created_at: string;
+  expires_at: string;
+  finish_reason: string | null;
+  turns: Turn[];
+  report: Report | null;
+  diagnostics: Metric[];
+  reviewer_decision: { outcome: string; note: string } | null;
+};
