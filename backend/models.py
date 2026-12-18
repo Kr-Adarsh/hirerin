@@ -1,7 +1,7 @@
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 def identifier():
@@ -150,7 +150,21 @@ class AnalysisResult(Model):
 
 class Consent(Model):
     accepted: Literal[True]
-    disclosure_version: Literal["2026-12-v1"]
+    disclosure_version: Literal["2026-12-v1", "2026-12-v2"]
+    display_name: str | None = Field(default=None, max_length=120)
+
+    @field_validator("display_name")
+    @classmethod
+    def clean_display_name(cls, value):
+        if value is None:
+            return None
+        return " ".join(value.split()) or None
+
+    @model_validator(mode="after")
+    def name_disclosure(self):
+        if self.display_name and self.disclosure_version != "2026-12-v2":
+            raise ValueError("Display names require the updated disclosure.")
+        return self
 
 
 class Decision(Model):

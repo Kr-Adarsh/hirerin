@@ -1,5 +1,6 @@
 "use client";
-import { use, useCallback, useEffect, useState } from "react";
+import { Suspense, use, useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { Nav } from "@/components/Nav";
 import { AssessmentView } from "@/components/AssessmentView";
@@ -12,6 +13,19 @@ export default function AttemptPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = use(params);
+  return (
+    <Suspense fallback={<p>Loading assessment…</p>}>
+      <AttemptContent id={id} />
+    </Suspense>
+  );
+}
+
+function AttemptContent({ id }: { id: string }) {
+  const search = useSearchParams();
+  const requestedReturn = search.get("returnTo") || "/dashboard";
+  const returnTo = /^\/dashboard(?:\?|$)/.test(requestedReturn)
+    ? requestedReturn
+    : "/dashboard";
   const [attempt, setAttempt] = useState<Attempt | null>(null);
   const [error, setError] = useState("");
   const load = useCallback(() => {
@@ -28,8 +42,8 @@ export default function AttemptPage({
     <>
       <Nav recruiter />
       <main id="main" className="wrap workspace">
-        <Link className="back" href="/dashboard">
-          ← Your workspace
+        <Link className="back" href={returnTo}>
+          ← Back to results
         </Link>
         {error && (
           <p role="alert" className="error">

@@ -34,6 +34,9 @@ export type Interview = {
   is_open: boolean;
   attempt_count: number;
   published_version: number | null;
+  completed_count: number;
+  created_at: string;
+  updated_at: string;
   attempts?: Attempt[];
   versions?: { id: string; number: number }[];
 };
@@ -87,4 +90,26 @@ export type Attempt = {
   report: Report | null;
   diagnostics: Metric[];
   reviewer_decision: { outcome: string; note: string } | null;
+  candidate_name?: string | null;
+};
+
+export type ResultRow = {
+  id: string;
+  interview_id: string;
+  candidate_name: string | null;
+  role: string;
+  level: string;
+  plan_number: number;
+  created_at: string;
+  started_at: string | null;
+  ended_at: string | null;
+  status:
+    | "ready"
+    | "in_progress"
+    | "incomplete"
+    | "processing"
+    | "failed"
+    | "not_started";
+  report_ready: boolean;
+  decision: "advance" | "reject" | "needs_review" | null;
 };

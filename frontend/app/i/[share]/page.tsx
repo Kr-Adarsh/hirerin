@@ -29,6 +29,7 @@ export default function Candidate({
   const [info, setInfo] = useState<Info | null>(null);
   const [stage, setStage] = useState("intro");
   const [consent, setConsent] = useState(false);
+  const [displayName, setDisplayName] = useState("");
   const [error, setError] = useState("");
   const [state, setState] = useState("ready");
   const [level, setLevel] = useState(0);
@@ -80,6 +81,7 @@ export default function Candidate({
       await api(`/candidate/${share}/consent`, "POST", {
         accepted: true,
         disclosure_version: info?.consent_version,
+        display_name: displayName.trim(),
       });
       setStage("equipment");
     } catch (e) {
@@ -176,7 +178,7 @@ export default function Candidate({
                       text.
                     </li>
                     <li>
-                      We save your transcript, timestamps, consent and
+                      We save your name, transcript, timestamps, consent and
                       assessment. The recruiter can review them. Hirerin retains
                       no raw audio.
                     </li>
@@ -187,6 +189,21 @@ export default function Candidate({
                       <Link href="/privacy">privacy details</Link>.
                     </li>
                   </ul>
+                  <label htmlFor="candidate-name">
+                    Your name
+                    <input
+                      id="candidate-name"
+                      aria-describedby="candidate-name-help"
+                      autoComplete="name"
+                      maxLength={120}
+                      required
+                      value={displayName}
+                      onChange={(e) => setDisplayName(e.target.value)}
+                    />
+                  </label>
+                  <small id="candidate-name-help">
+                    Shown to the recruiter as self-reported. No account needed.
+                  </small>
                   <label className="check consent-check">
                     <input
                       type="checkbox"
@@ -200,7 +217,9 @@ export default function Candidate({
                 <div className="actions">
                   <button
                     className="button"
-                    disabled={!consent || busy || !info.is_open}
+                    disabled={
+                      !consent || !displayName.trim() || busy || !info.is_open
+                    }
                     onClick={accept}
                   >
                     {busy

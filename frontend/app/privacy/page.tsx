@@ -18,10 +18,10 @@ export default function Privacy() {
         </p>
         <h2>What we save</h2>
         <p>
-          We save consent, the transcript, timestamps, question delivery status,
-          the generated assessment, reviewer decisions and technical
-          diagnostics. The recruiter who created your interview can review these
-          records.
+          We save your self-reported display name, consent, the transcript,
+          timestamps, question delivery status, the generated assessment,
+          reviewer decisions and technical diagnostics. The recruiter who
+          created your interview can review these records.
         </p>
         <h2>When it expires</h2>
         <p>

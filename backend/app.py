@@ -4,10 +4,11 @@ import hashlib
 import logging
 import secrets
 from contextlib import asynccontextmanager
+from typing import Literal
 
 import jwt
 from authlib.integrations.httpx_client import AsyncOAuth2Client
-from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket
 from fastapi.responses import JSONResponse, RedirectResponse
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg.types.json import Jsonb
@@ -27,7 +28,7 @@ from backend.setup import suggest_setup
 from backend.voice import SpeechOutput
 
 log = logging.getLogger(__name__)
-CONSENT_VERSION = "2026-12-v1"
+CONSENT_VERSION = "2026-12-v2"
 
 
 class Publish(BaseModel):
@@ -259,10 +260,56 @@ def create_app(settings=None, model_factory=Models, speech_factory=SpeechOutput,
     async def interviews(request: Request, recruiter=Depends(current_recruiter)):
         return await request.app.state.store.all(
             """SELECT i.*, (SELECT count(*) FROM attempts a WHERE a.interview_id=i.id) AS attempt_count,
+            (SELECT count(*) FROM attempts a WHERE a.interview_id=i.id AND a.report IS NOT NULL
+                AND a.status IN ('completed','incomplete') AND a.expires_at>now()) AS completed_count,
             (SELECT max(number) FROM plan_versions v WHERE v.interview_id=i.id) AS published_version
             FROM interviews i WHERE recruiter_id=%s ORDER BY created_at DESC""",
             (recruiter["id"],),
         )
+
+    @app.get("/api/results")
+    async def results(
+        request: Request,
+        q: str = Query(default="", max_length=120),
+        role: str = Query(default="", max_length=120),
+        interview: str = Query(default="", max_length=64),
+        status: Literal["", "ready", "in_progress", "incomplete", "processing", "failed", "not_started"] = "",
+        offset: int = Query(default=0, ge=0, le=100000),
+        limit: int = Query(default=25, ge=1, le=100),
+        recruiter=Depends(current_recruiter),
+    ):
+        # List metadata only. Transcript/report access still goes through the owned attempt route.
+        rows = await request.app.state.store.all(
+            """WITH visible AS (
+                SELECT a.id,a.interview_id,a.consent->>'display_name' AS candidate_name,
+                    v.plan->>'role' AS role,v.plan->>'level' AS level,v.number AS plan_number,
+                    a.created_at,a.started_at,a.ended_at,a.finish_reason,
+                    a.reviewer_decision->>'outcome' AS decision,a.report IS NOT NULL AS report_ready,
+                    CASE a.status WHEN 'completed' THEN 'ready' WHEN 'active' THEN 'in_progress'
+                        WHEN 'ready' THEN 'not_started' WHEN 'report_failed' THEN 'failed'
+                        ELSE a.status END AS status
+                FROM attempts a JOIN interviews i ON i.id=a.interview_id
+                JOIN plan_versions v ON v.id=a.plan_version_id
+                WHERE i.recruiter_id=%s AND a.expires_at>now() AND a.status!='deleting'
+            ) SELECT * FROM visible WHERE (%s='' OR interview_id=%s) AND (%s='' OR role=%s)
+                AND (%s='' OR status=%s)
+                AND (%s='' OR strpos(lower(coalesce(candidate_name,'')||' '||role||' '||id),lower(%s))>0)
+                ORDER BY coalesce(ended_at,started_at,created_at) DESC,id DESC LIMIT %s OFFSET %s""",
+            (
+                recruiter["id"],
+                interview,
+                interview,
+                role,
+                role,
+                status,
+                status,
+                q.strip(),
+                q.strip(),
+                limit + 1,
+                offset,
+            ),
+        )
+        return {"items": rows[:limit], "has_more": len(rows) > limit}
 
     @app.post("/api/interviews", dependencies=[Depends(csrf_check)])
     async def create_interview(request: Request, plan: Plan, recruiter=Depends(current_recruiter)):
@@ -373,6 +420,7 @@ def create_app(settings=None, model_factory=Models, speech_factory=SpeechOutput,
     async def report(request: Request, attempt_id: str, recruiter=Depends(current_recruiter)):
         store = request.app.state.store
         attempt = await owned_attempt(store, attempt_id, recruiter)
+        attempt["candidate_name"] = attempt["consent"].get("display_name")
         for private in ("resume_hash", "ip_hash", "owner_id", "lease_until"):
             attempt.pop(private, None)
         attempt["turns"] = await store.transcript(attempt_id)

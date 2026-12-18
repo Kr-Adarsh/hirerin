@@ -52,8 +52,14 @@ export function AssessmentView({
               ? "SYNTHETIC SAMPLE · NOT A REAL CANDIDATE"
               : "INTERVIEW ASSESSMENT"}
           </div>
-          <h1>{attempt.plan.role}</h1>
+          <h1>
+            {sample
+              ? attempt.plan.role
+              : attempt.candidate_name ||
+                `Candidate ${attempt.id.slice(0, 6).toUpperCase()}`}
+          </h1>
           <p>
+            {!sample && `${attempt.plan.role} · `}
             {attempt.plan.level} · Plan v{attempt.plan_number || 1} ·{" "}
             <span className="badge">{attempt.status.replaceAll("_", " ")}</span>
           </p>

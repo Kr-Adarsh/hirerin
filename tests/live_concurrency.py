@@ -112,6 +112,7 @@ async def main():
 
             page.on("websocket", observe)
             await page.goto(ORIGIN + "/i/" + share)
+            await page.get_by_label("Your name", exact=True).fill(f"Synthetic {marker}")
             await page.get_by_role("checkbox").check()
             await page.get_by_role("button", name="Continue to equipment check").click()
             clients.append({"page": page, "context": context, "marker": marker, "events": events})

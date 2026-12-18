@@ -109,6 +109,7 @@ def main():
         call.on("websocket", observe)
         call.goto("http://localhost:3000" + link)
         assert call.evaluate("window.__micRequests") == 0
+        call.get_by_label("Your name", exact=True).fill("Synthetic correction candidate")
         call.get_by_role("checkbox").check()
         call.get_by_role("button", name="Continue to equipment check").click()
         call.get_by_role("button", name="Check microphone", exact=True).click()

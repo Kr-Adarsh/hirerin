@@ -56,7 +56,7 @@ export default function InterviewPage({
     <>
       <Nav recruiter />
       <main id="main" className="wrap workspace">
-        <Link href="/dashboard" className="back">
+        <Link href="/dashboard?view=interviews" className="back">
           ← All interviews
         </Link>
         {error && (
@@ -208,7 +208,7 @@ export default function InterviewPage({
                     <Link
                       className="attempt-row"
                       key={a.id}
-                      href={`/attempts/${a.id}`}
+                      href={`/attempts/${a.id}?returnTo=${encodeURIComponent(`/dashboard?interview=${id}`)}`}
                     >
                       <div>
                         <strong>Attempt {row.attempts!.length - i}</strong>
@@ -220,7 +220,7 @@ export default function InterviewPage({
                     </Link>
                   ))}
                   <div className="divider" />
-                  <small>
+                  <small id="versions">
                     Published versions:{" "}
                     {row.versions?.map((v) => `v${v.number}`).join(", ") ||
                       "None"}

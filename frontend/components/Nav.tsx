@@ -1,6 +1,14 @@
 import Link from "next/link";
+import { WorkspaceHeader } from "./WorkspaceHeader";
 
-export function Nav({ recruiter = false }: { recruiter?: boolean }) {
+export function Nav({
+  recruiter = false,
+  section,
+}: {
+  recruiter?: boolean;
+  section?: "results" | "interviews";
+}) {
+  if (recruiter) return <WorkspaceHeader section={section} />;
   return (
     <header className="nav">
       <Link className="wordmark" href="/" aria-label="Hirerin home">
