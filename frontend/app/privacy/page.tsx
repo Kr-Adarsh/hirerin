@@ -4,7 +4,7 @@ export default function Privacy() {
     <>
       <Nav />
       <main id="main" className="wrap prose">
-        <div className="eyebrow">PRIVACY & RETENTION</div>
+        <div className="eyebrow">Privacy & retention</div>
         <h1>
           A clear record.
           <br />A limited footprint.

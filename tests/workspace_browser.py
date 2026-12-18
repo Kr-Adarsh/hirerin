@@ -217,6 +217,7 @@ def main():
         expect(page.get_by_role("link", name="View report for Sam Patel")).to_have_count(1)
         page.get_by_role("link", name="View report for Sam Patel").click()
         expect(page.get_by_role("heading", name="Sam Patel", exact=True)).to_be_visible()
+        page.screenshot(path=str(output / "theme-report-desktop.png"))
         page.reload()
         expect(page.get_by_role("heading", name="Sam Patel", exact=True)).to_be_visible()
         page.get_by_role("link", name="Back to results").click()
@@ -237,6 +238,11 @@ def main():
         page.get_by_role("link", name="Interviews", exact=True).click()
         page.get_by_role("link", name="Configure", exact=True).first.click()
         expect(page.get_by_label("Role", exact=True)).to_have_value("Backend Engineer")
+        for width, height, label in [(1366, 768, "desktop"), (390, 844, "mobile")]:
+            page.set_viewport_size({"width": width, "height": height})
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth"), "setup " + label
+            page.screenshot(path=str(output / f"theme-setup-{label}.png"))
+        page.set_viewport_size({"width": 1366, "height": 768})
         page.get_by_role("link", name="All interviews", exact=False).click()
         expect(page.get_by_role("heading", name="Interviews", exact=True)).to_be_visible()
         page.get_by_role("button", name="Create interview", exact=True).click()
@@ -247,6 +253,7 @@ def main():
         page.get_by_label("Account menu").click()
         expect(page.get_by_role("button", name="Sign out")).to_be_visible()
         page.goto(ORIGIN + "/i/synthetic-link")
+        page.screenshot(path=str(output / "theme-candidate-desktop.png"))
         expect(page.get_by_role("button", name="Continue to equipment check")).to_be_disabled()
         page.get_by_role("checkbox").check()
         expect(page.get_by_role("button", name="Continue to equipment check")).to_be_disabled()
@@ -254,6 +261,13 @@ def main():
         page.get_by_role("button", name="Continue to equipment check").click()
         expect(page.get_by_role("button", name="Check microphone", exact=True)).to_be_visible()
         assert page.evaluate("window.__micRequests") == 0
+        for route in ["/", "/architecture", "/sample", "/privacy", "/signin"]:
+            page.goto(ORIGIN + route)
+            for width, height, label in [(1366, 768, "desktop"), (390, 844, "mobile")]:
+                page.set_viewport_size({"width": width, "height": height})
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth"), route + label
+                name = route.strip("/") or "landing"
+                page.screenshot(path=str(output / f"theme-{name}-{label}.png"))
         assert not errors, errors
         browser.close()
     (output / "workspace-checks.json").write_text(
@@ -274,6 +288,7 @@ def main():
                     "create",
                     "keyboard/account",
                     "display-name join without microphone",
+                    "public/setup/report/candidate theme captures",
                 ],
             },
             indent=2,

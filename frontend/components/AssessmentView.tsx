@@ -49,8 +49,8 @@ export function AssessmentView({
         <div>
           <div className="eyebrow">
             {sample
-              ? "SYNTHETIC SAMPLE · NOT A REAL CANDIDATE"
-              : "INTERVIEW ASSESSMENT"}
+              ? "Synthetic sample · Not a real candidate"
+              : "Interview assessment"}
           </div>
           <h1>
             {sample
@@ -102,7 +102,7 @@ export function AssessmentView({
       {report && (
         <>
           <section className="panel summary-panel">
-            <div className="eyebrow">WHAT THE CONVERSATION SHOWED</div>
+            <div className="eyebrow">What the conversation showed</div>
             <h2>{report.summary}</h2>
             <div className="summary-columns">
               <div>
@@ -164,7 +164,7 @@ export function AssessmentView({
                 <summary>
                   <div>
                     <span className="eyebrow">
-                      COMPETENCY · WEIGHT {competency?.weight || 1}
+                      Competency · Weight {competency?.weight || 1}
                     </span>
                     <h3>{competency?.name || a.competency_id}</h3>
                   </div>
@@ -201,8 +201,8 @@ export function AssessmentView({
                       >
                         <span className="eyebrow">
                           {e.kind === "conflicting"
-                            ? "EARLIER / CONFLICTING EVIDENCE"
-                            : "SUPPORTING EVIDENCE"}{" "}
+                            ? "Earlier / conflicting evidence"
+                            : "Supporting evidence"}{" "}
                           <span aria-hidden>↗</span>
                         </span>
                         <blockquote>“{e.quote}”</blockquote>
@@ -262,7 +262,7 @@ export function AssessmentView({
               >
                 <div className="inline spread">
                   <span className="eyebrow">
-                    {t.speaker === "candidate" ? "CANDIDATE" : "HIRERIN"}
+                    {t.speaker === "candidate" ? "Candidate" : "HireRin"}
                   </span>
                   <time>{timeLabel(t.elapsed_ms)}</time>
                 </div>
@@ -300,7 +300,7 @@ export function AssessmentView({
         </section>
         <aside>
           <section className="panel decision">
-            <div className="eyebrow">YOUR DECISION</div>
+            <div className="eyebrow">Your decision</div>
             <h2>You make the call.</h2>
             <p className="subtle">
               Recorded separately from the generated assessment.

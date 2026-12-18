@@ -3,6 +3,7 @@ import { use, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { api, timeLabel } from "@/lib/api";
 import { VoiceClient } from "@/lib/voice";
+import { Brand } from "@/components/Brand";
 
 type Resume = {
   id: string;
@@ -143,10 +144,7 @@ export default function Candidate({
   return (
     <div className="candidate-shell">
       <header className="candidate-nav">
-        <Link className="wordmark" href="/">
-          <span className="brand-icon">h</span>hirerin
-          <span className="brand-dot">.</span>
-        </Link>
+        <Brand />
         <span className="subtle">A thoughtful first round</span>
       </header>
       <main
@@ -155,7 +153,7 @@ export default function Candidate({
       >
         {stage === "intro" && (
           <>
-            <div className="eyebrow">YOUR INTERVIEW</div>
+            <div className="eyebrow">Your interview</div>
             <h1>{info?.role || "Getting things ready…"}</h1>
             {info && (
               <>
@@ -246,7 +244,7 @@ export default function Candidate({
         {stage === "equipment" && (
           <>
             <div className="eyebrow">
-              {info?.resume ? "WELCOME BACK" : "A QUICK EQUIPMENT CHECK"}
+              {info?.resume ? "Welcome back" : "Equipment check"}
             </div>
             <h1>
               {info?.resume ? "Your place is saved." : "Make yourself heard."}
@@ -363,7 +361,7 @@ export default function Candidate({
                   }[state] || state}
             </div>
             <div className="question" aria-live="polite">
-              <span className="eyebrow">CURRENT QUESTION</span>
+              <span className="eyebrow">Current question</span>
               <h2>{question || "Your first question will appear here."}</h2>
             </div>
             {state === "reconnecting" && (
@@ -432,7 +430,7 @@ export default function Candidate({
             <span className="receipt-mark" aria-hidden>
               ✓
             </span>
-            <div className="eyebrow">INTERVIEW SAVED</div>
+            <div className="eyebrow">Interview saved</div>
             <h1>
               Thank you for
               <br />
@@ -453,7 +451,7 @@ export default function Candidate({
         )}
         {stage === "declined" && (
           <div className="receipt">
-            <div className="eyebrow">YOUR CHOICE IS RESPECTED</div>
+            <div className="eyebrow">Your choice is respected</div>
             <h1>No interview started.</h1>
             <p>
               Your microphone was not accessed. You can close this page or

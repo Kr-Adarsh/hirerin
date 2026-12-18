@@ -33,13 +33,13 @@ export default function Home() {
           </p>
           <div className="conversation-preview">
             <div className="preview-top">
-              <span className="eyebrow">THE CONVERSATION</span>
+              <span className="eyebrow">The conversation</span>
               <span className="badge">A correction matters</span>
             </div>
             <div className="preview-turn">
               <span className="avatar">H</span>
               <div>
-                <small>HIRERIN</small>
+                <small>HireRin</small>
                 <p>
                   What if both requests pass that check before either writes?
                 </p>
@@ -48,7 +48,7 @@ export default function Home() {
             <div className="preview-turn candidate">
               <span className="avatar">C</span>
               <div>
-                <small>CANDIDATE · SYNTHETIC EXAMPLE</small>
+                <small>Candidate · Synthetic example</small>
                 <p>
                   Right, that check alone isn’t enough. I’d enforce a unique
                   order key in the database.
@@ -63,7 +63,7 @@ export default function Home() {
         </section>
         <section className="wrap features">
           <div>
-            <span className="step">01 / SET THE BAR</span>
+            <span className="step">Set the bar</span>
             <h2>
               Your criteria.
               <br />A consistent starting point.
@@ -74,7 +74,7 @@ export default function Home() {
             </p>
           </div>
           <div>
-            <span className="step">02 / LET THEM THINK</span>
+            <span className="step">Let them think</span>
             <h2>
               A conversation
               <br />
@@ -86,7 +86,7 @@ export default function Home() {
             </p>
           </div>
           <div>
-            <span className="step">03 / CHECK THE EVIDENCE</span>
+            <span className="step">Check the evidence</span>
             <h2>
               Understand why.
               <br />
@@ -110,7 +110,7 @@ export default function Home() {
         </section>
       </main>
       <footer className="wrap footer">
-        <span>hirerin. Built to listen.</span>
+        <span>HireRin. Built to listen.</span>
         <Link href="/privacy">Privacy & retention</Link>
         <Link href="/architecture">How it works</Link>
       </footer>

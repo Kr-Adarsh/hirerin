@@ -19,8 +19,8 @@ export default function SignIn() {
     <>
       <Nav />
       <main id="main" className="auth-card panel">
-        <div className="eyebrow">YOUR RECRUITING WORKSPACE</div>
-        <h1>Welcome to hirerin.</h1>
+        <div className="eyebrow">Your recruiting workspace</div>
+        <h1>Welcome to HireRin.</h1>
         <p>
           Sign in and create your first interview. Your plans, candidate
           interviews and reports stay private to your account.

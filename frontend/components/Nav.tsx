@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { WorkspaceHeader } from "./WorkspaceHeader";
+import { Brand } from "./Brand";
 
 export function Nav({
   recruiter = false,
@@ -11,10 +12,7 @@ export function Nav({
   if (recruiter) return <WorkspaceHeader section={section} />;
   return (
     <header className="nav">
-      <Link className="wordmark" href="/" aria-label="Hirerin home">
-        <span className="brand-icon">h</span>hirerin
-        <span className="brand-dot">.</span>
-      </Link>
+      <Brand />
       <nav aria-label="Main navigation">
         <Link href="/architecture">Architecture</Link>
         <Link href="/sample">Sample assessment</Link>

@@ -75,7 +75,7 @@ export default function InterviewPage({
           <>
             <div className="page-heading">
               <div>
-                <div className="eyebrow">INTERVIEW SETUP</div>
+                <div className="eyebrow">Interview setup</div>
                 <h1>{row.draft.role}</h1>
                 <p>
                   Save your draft, review your criteria, then publish a frozen

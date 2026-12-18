@@ -8,7 +8,7 @@ export default function Architecture() {
       <Nav />
       <main id="main" className="wrap">
         <section className="architecture-hero">
-          <div className="eyebrow">BUILT TO LISTEN. DESIGNED TO RECOVER.</div>
+          <div className="eyebrow">Built to listen. Designed to recover.</div>
           <h1>
             One conversation.
             <br />
@@ -319,7 +319,7 @@ export default function Architecture() {
         </section>
       </main>
       <footer className="wrap footer">
-        <span>hirerin. Measurements before claims.</span>
+        <span>HireRin. Measurements before claims.</span>
         <Link href="/privacy">Privacy & retention</Link>
         <Link href="/">Home</Link>
       </footer>

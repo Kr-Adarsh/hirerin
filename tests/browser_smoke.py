@@ -23,7 +23,7 @@ def main():
         page.get_by_role("heading", name="Good interviews start with listening.").wait_for()
         page.screenshot(path=str(output / "landing-desktop.png"), full_page=True)
         page.goto("http://localhost:3000/sample")
-        page.get_by_role("button", name="SUPPORTING EVIDENCE").click()
+        page.get_by_role("button", name="Supporting evidence").click()
         page.locator("mark").wait_for()
         assert "unique order key" in page.locator("mark").inner_text()
         page.screenshot(path=str(output / "sample-desktop.png"), full_page=True)

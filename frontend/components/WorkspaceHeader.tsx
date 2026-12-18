@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import styles from "./workspace.module.css";
+import { Brand } from "./Brand";
 
 export function WorkspaceHeader({
   section,
@@ -35,13 +36,7 @@ export function WorkspaceHeader({
   return (
     <header className={styles.header}>
       <div className={styles.headerInner}>
-        <Link
-          className={styles.brand}
-          href="/dashboard"
-          aria-label="HireRin workspace"
-        >
-          <span aria-hidden>R</span>hire<strong>Rin</strong>
-        </Link>
+        <Brand href="/dashboard" label="HireRin workspace" />
         <nav className={styles.tabs} aria-label="Workspace">
           <Link
             href="/dashboard"
