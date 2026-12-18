@@ -1,0 +1,185 @@
+import json
+from dataclasses import replace
+
+import httpx
+import pytest
+from conftest import query
+
+from backend.models import EvidenceAudit
+from backend.providers import Models, ProviderError
+
+
+def adapter(client, monkeypatch, handler):
+    monkeypatch.delenv("GROQ_CREDENTIALS", raising=False)
+    monkeypatch.delenv("GEMINI_CREDENTIALS", raising=False)
+    settings = replace(
+        client.app.state.settings,
+        groq_key="fixture-groq",
+        gemini_key="fixture-gemini",
+        gnani_key="fixture-speech",
+    )
+    return Models(settings, client.app.state.store, transport=httpx.MockTransport(handler))
+
+
+def test_transient_http_retry_and_schema_repair_share_two_request_budget(client, monkeypatch):
+    calls = []
+
+    async def handler(request):
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(503, json={"error": "synthetic temporary failure"})
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [{"content": {"parts": [{"text": '{"unsupported":[]}'}]}}],
+                "usageMetadata": {"totalTokenCount": 12},
+            },
+        )
+
+    model = adapter(client, monkeypatch, handler)
+
+    async def run():
+        try:
+            result = await model.structured(
+                [{"role": "user", "content": "Audit a synthetic claim."}], EvidenceAudit
+            )
+            assert result.unsupported == []
+        finally:
+            await model.close()
+
+    client.portal.call(run)
+    assert len(calls) == 2
+    assert len(query(client, "SELECT * FROM quota_reservations WHERE pool='gemini:shared'")) == 2
+
+
+def test_duplicate_json_keys_are_repaired_once_then_rejected(client, monkeypatch):
+    count = 0
+
+    async def handler(request):
+        nonlocal count
+        count += 1
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {"content": {"parts": [{"text": '{"unsupported":[],"unsupported":["forged"]}'}]}}
+                ]
+            },
+        )
+
+    model = adapter(client, monkeypatch, handler)
+
+    async def run():
+        try:
+            with pytest.raises(ProviderError) as error:
+                await model.structured([{"role": "user", "content": "Fixture"}], EvidenceAudit)
+            assert error.value.code == "invalid_model_output"
+        finally:
+            await model.close()
+
+    client.portal.call(run)
+    assert count == 2
+
+
+def test_429_sets_shared_cooldown_and_never_retries_immediately(client, monkeypatch):
+    calls = []
+
+    async def handler(request):
+        calls.append(request)
+        return httpx.Response(429, headers={"retry-after": "2"}, json={"error": "synthetic limit"})
+
+    model = adapter(client, monkeypatch, handler)
+
+    async def run():
+        try:
+            for _ in range(2):
+                with pytest.raises(ProviderError):
+                    _ = [chunk async for chunk in model.stream([{"role": "user", "content": "Fixture"}])]
+        finally:
+            await model.close()
+
+    client.portal.call(run)
+    assert len(calls) == 1
+    assert query(client, "SELECT * FROM quota_cooldowns WHERE pool='groq:shared'")
+
+
+def test_two_keys_in_one_project_have_one_budget(client, monkeypatch):
+    monkeypatch.setenv(
+        "GROQ_CREDENTIALS",
+        json.dumps([{"key": "first", "pool": "same-project"}, {"key": "second", "pool": "same-project"}]),
+    )
+    settings = replace(client.app.state.settings, groq_key="", gemini_key="", gnani_key="fixture-speech")
+    model = Models(
+        settings, client.app.state.store, transport=httpx.MockTransport(lambda request: httpx.Response(500))
+    )
+
+    async def run():
+        try:
+            assert len(model.pools) == 1
+            pool = model.pools["groq:same-project"]
+            assert len(pool.keys) == 2
+            _, reservation = await model._reserve(pool, pool.tpm)
+            assert reservation
+            wait, second = await model._reserve(pool, 1)
+            assert wait > 0 and second is None
+        finally:
+            await model.close()
+
+    client.portal.call(run)
+
+
+def test_reported_usage_settles_reservation_and_foreground_permits_release(client, monkeypatch):
+    async def handler(request):
+        content = (
+            "data: "
+            + json.dumps({"choices": [{"delta": {"content": "Hello."}}]})
+            + "\n\ndata: "
+            + json.dumps({"choices": [], "usage": {"total_tokens": 11}})
+            + "\n\ndata: [DONE]\n\n"
+        )
+        return httpx.Response(200, text=content)
+
+    model = adapter(client, monkeypatch, handler)
+
+    async def run():
+        try:
+            assert (
+                "".join([chunk async for chunk in model.stream([{"role": "user", "content": "Fixture"}])])
+                == "Hello."
+            )
+            assert model.pools["groq:shared"].inflight == 0
+            assert model.pools["groq:shared"].foreground_waiters == 0
+        finally:
+            await model.close()
+
+    client.portal.call(run)
+    assert query(client, "SELECT tokens FROM quota_reservations WHERE pool='groq:shared'")[0]["tokens"] == 11
+
+
+@pytest.mark.parametrize("provider", ["groq", "gemini"])
+def test_truncated_generation_is_a_failure_even_without_spoken_content(client, monkeypatch, provider):
+    async def handler(request):
+        event = (
+            {"choices": [{"delta": {}, "finish_reason": "length"}]}
+            if provider == "groq"
+            else {"candidates": [{"finishReason": "MAX_TOKENS"}]}
+        )
+        return httpx.Response(200, text="data: " + json.dumps(event) + "\n\n")
+
+    model = adapter(client, monkeypatch, handler)
+
+    async def run():
+        try:
+            with pytest.raises(ProviderError) as error:
+                _ = [
+                    chunk
+                    async for chunk in model.stream(
+                        [{"role": "user", "content": "Fixture"}], provider=provider
+                    )
+                ]
+            assert error.value.code == "incomplete_generation"
+            assert all(pool.inflight == 0 for pool in model.pools.values())
+        finally:
+            await model.close()
+
+    client.portal.call(run)
