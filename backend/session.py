@@ -190,6 +190,11 @@ class VoiceSession:
             }
             state = await self.graph.ainvoke(state, {"configurable": {"thread_id": self.attempt_id}})
             previous = next((t for t in reversed(turns) if t["speaker"] == "interviewer"), None)
+            state["repeat_turn"] = (
+                {"text": previous["text"], "metadata": previous["metadata"], "delivery": previous["delivery"]}
+                if previous
+                else None
+            )
             last_candidate = next((t for t in reversed(turns) if t["speaker"] == "candidate"), None)
             # Replay a question already persisted before a crash. Never invent recovered audio.
             replay = (
@@ -202,6 +207,10 @@ class VoiceSession:
                 else None
             )
             if repeat and previous:
+                replay = previous
+            # A saved closing is a terminal progression decision. Interrupting
+            # its playback or asking to hear it again must not reopen questioning.
+            if previous and previous["metadata"].get("action") == "finish":
                 replay = previous
             required = unanswered[0] if unanswered else None
             fixed = None
@@ -321,7 +330,11 @@ class VoiceSession:
                         f"response:{generation}:{identifier()}" if not question else question["request_id"],
                         accumulated,
                         generation,
-                        {"action": action.action, "required_question_id": action.required_question_id},
+                        {
+                            "action": action.action,
+                            "objective_id": action.objective_id,
+                            "required_question_id": action.required_question_id,
+                        },
                     )
                     if not question:
                         return
@@ -356,12 +369,13 @@ class VoiceSession:
                                 "type": "audio",
                                 "generation": generation,
                                 "phrase_id": phrase_id,
+                                "sample_rate": getattr(self.speech, "sample_rate", 16000),
                                 "pcm": base64.b64encode(pcm).decode(),
                             },
                             generation,
                         ):
                             return
-                        audio_seconds += len(pcm) / 32000
+                        audio_seconds += len(pcm) / (2 * getattr(self.speech, "sample_rate", 16000))
                     await self.send(
                         {"type": "phrase_end", "generation": generation, "phrase_id": phrase_id}, generation
                     )
@@ -427,7 +441,7 @@ class VoiceSession:
             (self.attempt_id, self.owner, self.turn["id"]),
         )
         if confirmed and self.current_action and self.current_action.action == "finish":
-            await self.finish("coverage_complete")
+            await self.finish("interviewer_complete")
 
     async def analyze(self, turn):
         try:
@@ -618,6 +632,7 @@ class VoiceSession:
                             "interruption_to_silence_ms",
                             "playback_queue_ms",
                             "playback_delay_ms",
+                            "playback_gap_ms",
                         }
                         name, value = message.get("name"), message.get("value")
                         if name in allowed and type(value) in (int, float) and 0 <= value <= 180000:

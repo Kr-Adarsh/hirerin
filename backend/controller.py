@@ -1,4 +1,5 @@
 import json
+import re
 from contextlib import aclosing
 from typing import TypedDict
 
@@ -21,7 +22,7 @@ class InterviewState(TypedDict):
 
 
 def boundaries(state):
-    actions = ["ask", "clarify", "probe", "move_on", "wait", "finish"]
+    actions = ["ask", "clarify", "probe", "move_on", "wait", "repeat", "finish"]
     if state["remaining_seconds"] <= 0:
         actions = ["finish"]
     return {"permitted_actions": actions}
@@ -42,6 +43,12 @@ Probe a specific unresolved claim, ask for an example or change one constraint. 
 Test a consequence or failure of the candidate's own approach. Don't introduce the missing solution mechanism as a hint;
 ask how their stated approach behaves in that situation and let them identify the mechanism.
 Allow thinking pauses. If the candidate asks for time, use wait. Honour a pass. Clarify uncertain transcription before judging it.
+First distinguish a substantive answer from a social comment, audio problem, repeat request, thinking pause or pass.
+For a request to hear the previous turn again, choose repeat; the controller replays its saved text. Do not ask a new probe.
+Audio trouble and social comments are not technical answers. Resolve them before returning to scored questioning.
+When the candidate declines an objective or says they already answered it, acknowledge that and change objective or finish.
+Do not recycle an equivalent question with different wording. An explicit pass is not a contradiction or evidence of a wrong mechanism.
+Use follow_up_depth and objective_history to judge whether another probe can add evidence. Allow a thinking pause without treating it as a pass.
 Speech recognition can turn technical terms into plausible-sounding words. When a term or assertion is unclear,
 ask the candidate to restate or explain that term first, without proposing a replacement; don't silently substitute the term you expected or credit a hint you supplied.
 Prefer fewer than 25 spoken words. Probe a concrete failure in the stated approach rather than repeating the original question in longer wording.
@@ -93,6 +100,16 @@ def live_context(attempt, turns, state, analysis=None):
         "state": state,
         "older_excerpts": older,
         "recent_transcript": recent,
+        "objective_history": [
+            {
+                "turn_id": t["id"],
+                "action": t.get("metadata", {}).get("action"),
+                "objective_id": t.get("metadata", {}).get("objective_id"),
+                "delivery": t.get("delivery"),
+            }
+            for t in turns
+            if t["speaker"] == "interviewer"
+        ][-12:],
     }
     if analysis:
         context["advisory_analysis"] = analysis
@@ -146,6 +163,16 @@ async def action_stream(models, messages, state, plan, *, provider="groq", on_to
                 )
                 if action.action == "finish" and missing and state["remaining_seconds"] > 0:
                     raise ProviderError("required_items_unaddressed")
+                if action.action == "repeat":
+                    repeated = state.get("repeat_turn")
+                    if not repeated or not repeated["text"]:
+                        raise ProviderError("nothing_to_repeat")
+                    action.required_question_id = repeated.get("metadata", {}).get("required_question_id")
+                    action.objective_id = repeated.get("metadata", {}).get("objective_id")
+                    action.covered_question_ids = []
+                    yield "action", action
+                    yield "phrase", repeated["text"]
+                    return
                 yield "action", action
                 verbatim = next(
                     (q for q in plan.questions if q.id == action.required_question_id and q.verbatim), None
@@ -159,10 +186,9 @@ async def action_stream(models, messages, state, plan, *, provider="groq", on_to
                     return
             else:
                 pending += chunk
-            while len(pending) > 80 or any(p in pending for p in ("?", ".", "!")):
-                positions = [pending.find(p) + 1 for p in ("?", ".", "!") if p in pending]
-                cut = min(positions) if positions else pending.rfind(" ", 0, 160)
-                if cut < 1:
+            while True:
+                cut = speech_boundary(pending)
+                if not cut:
                     break
                 phrase, pending = pending[:cut].strip(), pending[cut:]
                 if phrase:
@@ -171,3 +197,22 @@ async def action_stream(models, messages, state, plan, *, provider="groq", on_to
             raise ProviderError("missing_action_header")
         if pending.strip():
             yield "phrase", pending.strip()
+
+
+def speech_boundary(text):
+    # TTS starts a new prosody for each request. Prefer complete sentences and
+    # never interpret a decimal point or an unfinished token as a boundary.
+    for match in re.finditer(r"[.!?]+[\"’”']?(?=\s)", text):
+        prefix = text[: match.start()]
+        if text[match.start()] == "." and re.search(
+            r"(?:\b[A-Z]|\b(?:Mr|Ms|Dr|Prof|vs|etc)|e\.g|i\.e)$", prefix
+        ):
+            continue
+        return match.end()
+    if len(text) >= 240:
+        clauses = list(re.finditer(r"[,;:]\s", text[:400]))
+        if clauses and clauses[-1].start() >= 120:
+            return clauses[-1].start() + 1
+    if len(text) > 480:
+        return max(0, text.rfind(" ", 0, 480))
+    return 0

@@ -187,7 +187,11 @@ export class VoiceClient {
           break;
         case "audio":
           if (Number(event.generation) === this.generation && !this.blocked)
-            this.play(String(event.pcm), String(event.phrase_id));
+            this.play(
+              String(event.pcm),
+              String(event.phrase_id),
+              Number(event.sample_rate || 16000),
+            );
           return;
         case "phrase_end":
           if (Number(event.generation) === this.generation && !this.blocked) {
@@ -254,17 +258,27 @@ export class VoiceClient {
     };
     socket.onerror = () => socket.close();
   }
-  play(encoded: string, phraseId: string) {
+  play(encoded: string, phraseId: string, sampleRate = 16000) {
     if (!this.context) return;
+    if (![16000, 24000, 48000].includes(sampleRate)) {
+      this.onEvent({
+        type: "error",
+        message: "The speech audio format is unsupported. Please reconnect.",
+      });
+      this.socket?.close();
+      return;
+    }
     const context = this.context,
       raw = atob(encoded),
       view = new DataView(new ArrayBuffer(raw.length));
     for (let i = 0; i < raw.length; i++) view.setUint8(i, raw.charCodeAt(i));
-    const audio = context.createBuffer(1, raw.length / 2, 16000),
+    const audio = context.createBuffer(1, raw.length / 2, sampleRate),
       samples = audio.getChannelData(0);
     for (let i = 0; i < samples.length; i++)
       samples[i] = view.getInt16(i * 2, true) / 32768;
     const when = Math.max(context.currentTime + 0.015, this.nextAudio);
+    if (!this.firstAudio && when - this.nextAudio > 0.005)
+      this.metric("playback_gap_ms", (when - this.nextAudio) * 1000);
     const queueMs = (when - context.currentTime) * 1000;
     if (queueMs > 2500) {
       this.onEvent({

@@ -281,6 +281,8 @@ class SpeechInput:
 
 
 class SpeechOutput:
+    sample_rate = 24000
+
     def __init__(self, settings):
         self.settings = settings
         self.slots = asyncio.Semaphore(settings.tts_streams)
@@ -325,7 +327,7 @@ class SpeechOutput:
                             "language": "en",
                             "speed": 1.0,
                             "audio_config": {
-                                "sample_rate": 16000,
+                                "sample_rate": self.sample_rate,
                                 "num_channels": 1,
                                 "sample_width": 2,
                                 "encoding": "linear_pcm",
@@ -348,8 +350,9 @@ class SpeechOutput:
                             first = False
                             await metric("tts_first_audio_ms", (time.monotonic() - started) * 1000)
                         # Keep the browser queue bounded even if synthesis is faster than speech.
-                        for offset in range(0, len(pcm), 3200):
-                            yield pcm[offset : offset + 3200]
+                        frame_bytes = self.sample_rate // 10 * 2
+                        for offset in range(0, len(pcm), frame_bytes):
+                            yield pcm[offset : offset + frame_bytes]
                     if data.get("is_final") is True:
                         if first:
                             raise ProviderError("tts_empty_audio")

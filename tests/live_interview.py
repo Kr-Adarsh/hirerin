@@ -21,6 +21,7 @@ async def fixture_audio():
     if cache.exists():
         return json.loads(cache.read_text())
     speech = SpeechOutput(Settings())
+    speech.sample_rate = 16000  # Synthetic microphone fixtures use the STT input rate.
 
     async def metric(name, value):
         pass

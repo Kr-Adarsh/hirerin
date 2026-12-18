@@ -27,6 +27,7 @@ async def audio_fixtures():
     if path.exists():
         return json.loads(path.read_text())
     speech = SpeechOutput(Settings())
+    speech.sample_rate = 16000  # Synthetic microphone fixtures use the STT input rate.
 
     async def metric(name, value):
         pass

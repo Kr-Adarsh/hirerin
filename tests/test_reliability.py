@@ -249,3 +249,34 @@ def test_missing_evidence_never_becomes_a_zero():
     report.assessments[0].evidence = []
     report.assessments[0].coverage = "untested"
     assert validate_evidence(report, example_plan(), [])
+
+
+def test_interrupted_closing_followed_by_spoken_repeat_never_reopens_questions(client, monkeypatch):
+    _, share = published(client)
+    attempt = consent(client, share)
+    calls = []
+
+    async def closing(messages, provider="groq"):
+        calls.append(True)
+        yield '{"action":"finish","objective_id":"reliable-writes"}\nThank you for your time. Your interview is complete.'
+
+    monkeypatch.setattr(client.app.state.models, "stream", closing)
+    with socket(client, share) as ws:
+        heard(ws)
+        answer(ws, "A unique database key and provider reconciliation.", "answer-before-close")
+        while True:
+            event = ws.receive_json()
+            if event["type"] == "phrase":
+                assert "Thank you" in event["text"]
+                break
+        ws.send_json({"type": "interrupt"})
+        while ws.receive_json()["type"] != "clear":
+            pass
+        answer(ws, "Your voice was not audible, could you please repeat?", "audio-problem")
+        resumed = heard(ws)
+        assert next(e for e in resumed if e["type"] == "response_end")["finish"] is True
+        assert not any("?" in e.get("text", "") for e in resumed)
+        while ws.receive_json()["type"] != "completed":
+            pass
+    assert len(calls) == 1
+    assert client.get(f"/api/attempts/{attempt['id']}").json()["finish_reason"] == "interviewer_complete"

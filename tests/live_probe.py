@@ -21,6 +21,7 @@ async def main():
     store = Store(settings)
     await store.open()
     models, speech = Models(settings, store), SpeechOutput(settings)
+    speech.sample_rate = 16000  # This probe feeds synthesis directly into STT.
     results = {"type": "live-provider-synthetic-audio", "microphone": False, "checks": [], "metrics": []}
 
     async def metric(name, value):

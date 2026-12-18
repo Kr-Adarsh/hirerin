@@ -50,3 +50,39 @@ async def test_empty_tts_retry_is_bounded(monkeypatch):
     with pytest.raises(ProviderError):
         _ = [pcm async for pcm in speech.stream("Question?", metric)]
     assert len(calls) == 2
+
+
+async def test_tts_requests_24khz_pcm_and_preserves_frames(monkeypatch):
+    import base64
+    import json
+
+    requests = []
+    pcm = b"\x01\x02" * 4800
+
+    class Socket:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def send(self, payload):
+            requests.append(json.loads(payload))
+
+        async def recv(self):
+            return json.dumps({"data": {"audio": base64.b64encode(pcm).decode(), "is_final": True}})
+
+    monkeypatch.setattr("backend.voice.connect", lambda *args, **kwargs: Socket())
+    speech = SpeechOutput(
+        type("Settings", (), {"tts_streams": 1, "gnani_key": "fixture", "gnani_voice": "fixture"})()
+    )
+
+    async def metric(name, value):
+        pass
+
+    chunks = [chunk async for chunk in speech.stream("A complete question?", metric)]
+    assert requests[0]["audio_config"]["sample_rate"] == 24000
+    assert requests[0]["speed"] == 1.0
+    assert len(chunks) == 2 and all(len(chunk) == 4800 for chunk in chunks)
+    assert b"".join(chunks) == pcm
+    assert speech.slots._value == 1

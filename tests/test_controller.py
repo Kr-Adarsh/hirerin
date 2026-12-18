@@ -144,3 +144,48 @@ async def test_verbatim_override_closes_upstream_model_stream_immediately():
 
     _ = [event async for event in action_stream(Provider(), [], state(), example_plan())]
     assert closed == [True]
+
+
+async def test_streamed_question_stays_whole_across_token_boundaries_and_decimals():
+    question = (
+        "If the original transaction was committed but its response was lost, "
+        "how would you recover its result using a 2.5 second retry deadline?"
+    )
+    output = json.dumps({"action": "probe", "objective_id": "reliable-writes"}) + "\n" + question
+    events = [event async for event in action_stream(Stream(output), [], state(), example_plan())]
+    assert [text for kind, text in events if kind == "phrase"] == [question]
+
+
+async def test_complete_sentence_streams_before_provider_finishes_and_cancellation_closes_it():
+    import asyncio
+    from contextlib import aclosing
+
+    gate, closed = asyncio.Event(), []
+
+    class Provider:
+        async def stream(self, messages, provider="groq"):
+            try:
+                yield '{"action":"probe"}\nWhat happens on retry? '
+                await gate.wait()
+                yield "How would you recover?"
+            finally:
+                closed.append(True)
+
+    async with aclosing(action_stream(Provider(), [], state(), example_plan())) as stream:
+        assert (await anext(stream))[0] == "action"
+        assert await anext(stream) == ("phrase", "What happens on retry?")
+        assert not gate.is_set()
+    assert closed == [True]
+
+
+async def test_repeat_uses_saved_text_without_model_rephrasing_or_new_coverage():
+    output = json.dumps({"action": "repeat", "covered_question_ids": ["checkout-retry"]}) + "A new question?"
+    context = state(["checkout-retry"])
+    context["permitted_actions"].append("repeat")
+    context["repeat_turn"] = {
+        "text": "How would your own approach handle a lost result?",
+        "metadata": {"objective_id": "reliable-writes"},
+    }
+    events = [event async for event in action_stream(Stream(output), [], context, example_plan())]
+    assert events[0][1].action == "repeat" and events[0][1].covered_question_ids == []
+    assert events[1] == ("phrase", context["repeat_turn"]["text"])

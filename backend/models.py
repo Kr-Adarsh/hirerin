@@ -62,7 +62,7 @@ class Plan(Model):
 
 
 class LiveAction(Model):
-    action: Literal["ask", "clarify", "probe", "move_on", "wait", "finish"]
+    action: Literal["ask", "clarify", "probe", "move_on", "wait", "repeat", "finish"]
     objective_id: str | None = None
     required_question_id: str | None = None
     covered_question_ids: list[str] = Field(default_factory=list)
