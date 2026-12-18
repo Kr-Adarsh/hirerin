@@ -1,0 +1,158 @@
+from typing import Literal
+from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+def identifier():
+    return uuid4().hex
+
+
+class Model(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Competency(Model):
+    id: str = Field(default_factory=identifier, min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=120)
+    expectation: str = Field(min_length=1, max_length=2000)
+    below: str = Field(min_length=1, max_length=1000)
+    meets: str = Field(min_length=1, max_length=1000)
+    exceeds: str = Field(min_length=1, max_length=1000)
+    weight: float = Field(default=1, gt=0, le=100)
+
+
+class Question(Model):
+    id: str = Field(default_factory=identifier, min_length=1, max_length=64)
+    text: str = Field(min_length=1, max_length=1000)
+    verbatim: bool = False
+    expected_seconds: int = Field(default=90, ge=10, le=1800)
+
+
+class Plan(Model):
+    role: str = Field(min_length=1, max_length=120)
+    level: str = Field(default="Mid-level", min_length=1, max_length=80)
+    context: str = Field(default="", max_length=6000)
+    duration_seconds: int = Field(default=600, ge=1, le=1800)
+    language: Literal["en"] = "en"
+    competencies: list[Competency] = Field(min_length=1, max_length=12)
+    qualifications: list[str] = Field(default_factory=list, max_length=20)
+    questions: list[Question] = Field(default_factory=list, max_length=20)
+    difficulty: str = Field(default="Match the stated level", max_length=200)
+    tone: str = Field(default="Calm, direct and attentive", max_length=200)
+    follow_up_depth: int = Field(default=3, ge=0, le=8)
+    guidance: str = Field(default="", max_length=4000)
+
+    @model_validator(mode="after")
+    def unique_ids(self):
+        for items in (self.questions, self.competencies):
+            if len({item.id for item in items}) != len(items):
+                raise ValueError("Question and competency IDs must be unique within their lists.")
+        if any(len(q) > 1000 for q in self.qualifications):
+            raise ValueError("Qualifications must be under 1,000 characters.")
+        return self
+
+    def publish_warnings(self):
+        required = sum(q.expected_seconds for q in self.questions)
+        return (
+            ["Required questions exceed the time budget. Shorten the plan or increase its duration."]
+            if required > self.duration_seconds
+            else []
+        )
+
+
+class LiveAction(Model):
+    action: Literal["ask", "clarify", "probe", "move_on", "wait", "finish"]
+    objective_id: str | None = None
+    required_question_id: str | None = None
+    covered_question_ids: list[str] = Field(default_factory=list)
+
+
+class SetupRequest(Model):
+    description: str = Field(min_length=10, max_length=6000)
+    current: Plan
+
+
+class SetupSuggestion(Model):
+    role: str = Field(min_length=1, max_length=120)
+    level: str = Field(min_length=1, max_length=80)
+    context: str = Field(max_length=6000)
+    duration_seconds: int = Field(ge=1, le=1800)
+    competencies: list[Competency] = Field(min_length=1, max_length=12)
+    difficulty: str = Field(max_length=200)
+    tone: str = Field(max_length=200)
+    follow_up_depth: int = Field(ge=0, le=8)
+    guidance: str = Field(max_length=4000)
+    assumptions: list[str] = Field(max_length=12)
+
+    @model_validator(mode="after")
+    def unique_competencies(self):
+        if len({c.id for c in self.competencies}) != len(self.competencies):
+            raise ValueError("Competency IDs must be unique.")
+        return self
+
+
+class Evidence(Model):
+    turn_id: str
+    quote: str = Field(min_length=1, max_length=2000)
+    supports: str = Field(min_length=1, max_length=1500)
+    kind: Literal["supporting", "conflicting"] = "supporting"
+
+
+class Assessment(Model):
+    competency_id: str
+    rating: Literal["below", "meets", "exceeds", "insufficient_evidence"]
+    coverage: Literal["untested", "partial", "covered"]
+    summary: str = Field(min_length=1, max_length=2000)
+    evidence: list[Evidence] = Field(default_factory=list, max_length=12)
+    next_question: str = Field(default="", max_length=1000)
+
+
+class Qualification(Model):
+    requirement: str
+    status: Literal["self_reported", "missing", "uncertain"]
+    turn_id: str | None = None
+    quote: str | None = None
+
+
+class Evaluation(Model):
+    summary: str = Field(min_length=1, max_length=3000)
+    strengths: list[str] = Field(default_factory=list, max_length=10)
+    gaps: list[str] = Field(default_factory=list, max_length=10)
+    assessments: list[Assessment]
+    qualifications: list[Qualification] = Field(default_factory=list)
+    needs_review: list[str] = Field(default_factory=list)
+
+
+class EvidenceAudit(Model):
+    unsupported: list[str] = Field(default_factory=list)
+
+
+class AnalysisInput(Model):
+    schema_version: Literal[1] = 1
+    attempt_id: str
+    plan_version_id: str
+    source_turn_id: str
+    revision: int
+    transcript: list[dict]
+
+
+class AnalysisResult(Model):
+    schema_version: Literal[1] = 1
+    attempt_id: str
+    plan_version_id: str
+    source_turn_id: str
+    revision: int
+    evidence: list[Evidence] = Field(default_factory=list)
+    open_questions: list[str] = Field(default_factory=list)
+    suggested_probe: str | None = None
+
+
+class Consent(Model):
+    accepted: Literal[True]
+    disclosure_version: Literal["2026-12-v1"]
+
+
+class Decision(Model):
+    outcome: Literal["advance", "reject", "needs_review"]
+    note: str = Field(default="", max_length=4000)
