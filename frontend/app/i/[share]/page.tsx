@@ -4,6 +4,7 @@ import Link from "next/link";
 import { api, timeLabel } from "@/lib/api";
 import { VoiceClient } from "@/lib/voice";
 import { Brand } from "@/components/Brand";
+import styles from "@/components/candidate.module.css";
 
 type Resume = {
   id: string;
@@ -141,77 +142,106 @@ export default function Candidate({
     voice.current?.send({ type: "end" });
     setEndConfirm(false);
   }
+  const duration = (info?.duration_seconds || 0) / 60;
+  const progress =
+    remaining === null || !info
+      ? 0
+      : Math.max(
+          0,
+          Math.min(1, 1 - remaining / (info.duration_seconds * 1000)),
+        );
   return (
-    <div className="candidate-shell">
-      <header className="candidate-nav">
+    <div className={`${styles.shell} ${stage === "active" ? styles.room : ""}`}>
+      <header className={styles.header}>
         <Brand />
-        <span className="subtle">A thoughtful first round</span>
+        <span className="subtle">
+          {info ? `${info.role} · ${info.recruiter_name}` : "Your interview"}
+        </span>
+        {stage === "active" && (
+          <div
+            className={styles.timer}
+            role="timer"
+            aria-label="Time remaining"
+          >
+            {remaining === null ? "—:—" : timeLabel(remaining)} left
+          </div>
+        )}
       </header>
       <main
         id="main"
-        className={`candidate-main ${stage === "active" ? "in-call" : ""}`}
+        className={stage === "active" ? styles.live : styles.main}
       >
         {stage === "intro" && (
-          <>
-            <div className="eyebrow">Your interview</div>
-            <h1>{info?.role || "Getting things ready…"}</h1>
-            {info && (
-              <>
-                <p>
-                  {info.level} · Up to {info.duration_seconds / 60} minutes ·
-                  English
-                </p>
-                <section className="panel consent-panel">
-                  <h2>Before we begin</h2>
-                  <p>
-                    You’ll speak with an AI interviewer on behalf of{" "}
-                    {info.recruiter_name}. It will ask questions and follow up
-                    on your answers. You can pause, interrupt, correct yourself
-                    or pass.
+          <div className={styles.preparation}>
+            <section className={styles.overview}>
+              <span className="badge">
+                {info?.recruiter_name || "Your recruiter"} is hiring
+              </span>
+              <h1>{info?.role || "Getting things ready…"}</h1>
+              {info && (
+                <>
+                  <p className={styles.meta}>
+                    {info.level} · about {duration} minutes · English
                   </p>
-                  <ul className="consent-list">
-                    <li>
-                      Your microphone audio is streamed to Gnani for
-                      transcription. Groq and Google Gemini process interview
-                      text.
-                    </li>
-                    <li>
-                      We save your name, transcript, timestamps, consent and
-                      assessment. The recruiter can review them. Hirerin retains
-                      no raw audio.
-                    </li>
-                    <li>
-                      Records expire automatically after 30 days. The recruiter
-                      can delete them earlier. Provider handling depends on
-                      their account settings; see{" "}
-                      <Link href="/privacy">privacy details</Link>.
-                    </li>
-                  </ul>
-                  <label htmlFor="candidate-name">
-                    Your name
-                    <input
-                      id="candidate-name"
-                      aria-describedby="candidate-name-help"
-                      autoComplete="name"
-                      maxLength={120}
-                      required
-                      value={displayName}
-                      onChange={(e) => setDisplayName(e.target.value)}
-                    />
-                  </label>
-                  <small id="candidate-name-help">
-                    Shown to the recruiter as self-reported. No account needed.
-                  </small>
-                  <label className="check consent-check">
-                    <input
-                      type="checkbox"
-                      checked={consent}
-                      onChange={(e) => setConsent(e.target.checked)}
-                    />
-                    I agree to microphone processing and the interview data
-                    handling described above.
-                  </label>
-                </section>
+                  <p>
+                    You’ll have a spoken conversation with an AI interviewer.
+                    You can pause, interrupt, correct yourself or pass.
+                  </p>
+                  <PreparationSteps active={1} duration={duration} />
+                </>
+              )}
+            </section>
+            {info && (
+              <section className={`panel ${styles.consent}`}>
+                <h2>Before we begin</h2>
+                <div className={styles.fact}>
+                  <h3>Your voice is transcribed, not saved</h3>
+                  <p>
+                    Audio streams to Gnani for speech recognition. Groq and
+                    Google Gemini process interview text. HireRin retains no raw
+                    audio.
+                  </p>
+                </div>
+                <div className={styles.fact}>
+                  <h3>What we save</h3>
+                  <p>
+                    Your name, transcript with timestamps, consent and
+                    assessment. The recruiter who owns this interview can review
+                    these records.
+                  </p>
+                </div>
+                <div className={styles.fact}>
+                  <h3>How long we keep it</h3>
+                  <p>
+                    Records expire after 30 days, or sooner if deleted by the
+                    recruiter. Provider retention follows their own settings.
+                    Read the <Link href="/privacy">privacy details</Link>.
+                  </p>
+                </div>
+                <label htmlFor="candidate-name">
+                  Your name
+                  <input
+                    id="candidate-name"
+                    autoComplete="name"
+                    maxLength={120}
+                    required
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    aria-describedby="candidate-name-help"
+                  />
+                </label>
+                <small id="candidate-name-help">
+                  Self-reported; no account needed.
+                </small>
+                <label className={`check ${styles.consentCheck}`}>
+                  <input
+                    type="checkbox"
+                    checked={consent}
+                    onChange={(e) => setConsent(e.target.checked)}
+                  />
+                  I agree to microphone processing and the data handling
+                  described above.
+                </label>
                 <div className="actions">
                   <button
                     className="button"
@@ -223,7 +253,7 @@ export default function Candidate({
                     {busy
                       ? "Saving consent…"
                       : info.is_open
-                        ? "Continue to equipment check →"
+                        ? "Continue to equipment check"
                         : "This interview is closed"}
                   </button>
                   <button
@@ -233,42 +263,48 @@ export default function Candidate({
                     Decline
                   </button>
                 </div>
-                <p className="subtle">
-                  Microphone access starts only after consent and your
-                  equipment-check action.
+                <p className={styles.hint}>
+                  Your microphone stays off until you choose Check microphone on
+                  the next screen.
                 </p>
-              </>
+              </section>
             )}
-          </>
+          </div>
         )}
         {stage === "equipment" && (
-          <>
-            <div className="eyebrow">
-              {info?.resume ? "Welcome back" : "Equipment check"}
-            </div>
-            <h1>
-              {info?.resume ? "Your place is saved." : "Make yourself heard."}
-            </h1>
-            <p>
-              {info?.resume
-                ? "We’ll continue the same attempt. The original time cap still applies."
-                : "Find a quiet spot. Headphones help when interrupting the interviewer."}
-            </p>
-            <section className="panel equipment">
-              <div className="equipment-row">
-                <span className="device-icon" aria-hidden>
-                  ◉
-                </span>
-                <div>
-                  <h3>Microphone</h3>
-                  <p className="subtle">
-                    {mic
-                      ? "Say a few words and check the level below."
-                      : "Allow your browser to use your microphone."}
-                  </p>
-                  <div className="mic-meter" aria-label="Microphone level">
-                    <div style={{ width: `${Math.max(2, level * 100)}%` }} />
-                  </div>
+          <div className={styles.preparation}>
+            <section className={styles.overview}>
+              <span className="badge">
+                {info?.resume ? "Welcome back" : "Equipment check"}
+              </span>
+              <h1>
+                {info?.resume
+                  ? "Continue your interview?"
+                  : "Check your microphone and speakers"}
+              </h1>
+              <p>
+                {info?.resume
+                  ? "Your saved answers and original deadline are preserved. We’ll repeat the last question if you did not hear it."
+                  : "This takes about a minute. Your interview clock has not started."}
+              </p>
+              <PreparationSteps active={2} duration={duration} />
+            </section>
+            <section className={`panel ${styles.consent}`}>
+              <h2>Test your setup</h2>
+              <div className={styles.device}>
+                <div className="inline spread">
+                  <h3>1. Microphone</h3>
+                  <span className="badge">
+                    {mic ? "Connected" : "Not tested"}
+                  </span>
+                </div>
+                <p>
+                  {mic
+                    ? "Say a sentence. The level should move."
+                    : "Allow your browser to use your microphone."}
+                </p>
+                <div className={styles.meter} aria-label="Microphone level">
+                  <span style={{ width: `${Math.max(2, level * 100)}%` }} />
                 </div>
                 <button
                   className="button secondary small"
@@ -282,28 +318,17 @@ export default function Candidate({
                       : "Check microphone"}
                 </button>
               </div>
-              <div className="equipment-row">
-                <span className="device-icon" aria-hidden>
-                  ♪
-                </span>
-                <div>
-                  <h3>Speakers</h3>
-                  <p className="subtle">
-                    {speaker
-                      ? "You confirmed you can hear the test sound."
-                      : "Play a short sound and confirm you can hear it."}
-                  </p>
-                  {speakerPlayed && (
-                    <label className="check">
-                      <input
-                        type="checkbox"
-                        checked={speaker}
-                        onChange={(e) => setSpeaker(e.target.checked)}
-                      />
-                      I heard the test sound
-                    </label>
-                  )}
+              <div className={styles.device}>
+                <div className="inline spread">
+                  <h3>2. Speakers</h3>
+                  <span className="badge">
+                    {speaker ? "Confirmed" : "Not tested"}
+                  </span>
                 </div>
+                <p>
+                  Headphones reduce echo and help the interviewer hear you
+                  clearly.
+                </p>
                 <button
                   className="button secondary small"
                   disabled={!mic}
@@ -314,156 +339,234 @@ export default function Candidate({
                 >
                   Play test sound
                 </button>
+                {speakerPlayed && (
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      checked={speaker}
+                      onChange={(e) => setSpeaker(e.target.checked)}
+                    />
+                    I heard the test sound
+                  </label>
+                )}
               </div>
+              <button
+                className="button full"
+                disabled={!mic || !speaker}
+                onClick={start}
+              >
+                {info?.resume ? "Resume interview" : "Start interview"}
+              </button>
+              <p className={styles.hint}>
+                {info?.resume
+                  ? "The original interview clock keeps running."
+                  : `Pressing Start begins the ${duration} minute round when the connection is ready.`}
+              </p>
             </section>
-            <button
-              className="button"
-              disabled={!mic || !speaker}
-              onClick={start}
-            >
-              {info?.resume ? "Resume interview" : "Start interview"} →
-            </button>
-            <p className="subtle">
-              {info?.resume
-                ? "Your original interview clock continues while you reconnect."
-                : "Your interview clock starts when the connection is ready."}
-            </p>
-          </>
+          </div>
         )}
         {stage === "active" && (
           <>
-            <div className="call-top">
-              <div>
-                <span className="eyebrow">{info?.role}</span>
-                <p>Take your time. Think out loud.</p>
+            <div className={styles.current}>
+              <div className={styles.status} role="status">
+                <span />
+                {muted
+                  ? "Microphone muted"
+                  : {
+                      listening: "Listening to you",
+                      thinking: "Thinking about your answer",
+                      speaking: "Hirerin is speaking",
+                      connecting: "Connecting your interview",
+                      reconnecting: "Reconnecting your saved interview",
+                    }[state] || state}
               </div>
-              <div
-                className={`timer ${remaining !== null && remaining < 60000 ? "time-warning" : ""}`}
-                aria-label="Time remaining"
-              >
-                {remaining === null ? "—:—" : timeLabel(remaining)}
+              <p className={styles.hint}>Current question</p>
+              <div className="question" aria-live="polite">
+                <h2>{question || "Your first question will appear here."}</h2>
               </div>
             </div>
-            <div className={`voice-orb ${state}`} aria-hidden>
-              <div className="orb-inner">h</div>
-              <div className="orb-ring" />
-            </div>
-            <div className="voice-state" role="status">
-              <span className="status-dot" />
-              {muted
-                ? "Microphone muted"
-                : {
-                    listening: "Listening to you",
-                    thinking: "Thinking about your answer",
-                    speaking: "Hirerin is speaking",
-                    connecting: "Connecting your interview",
-                    reconnecting: "Reconnecting your saved interview",
-                  }[state] || state}
-            </div>
-            <div className="question" aria-live="polite">
-              <span className="eyebrow">Current question</span>
-              <h2>{question || "Your first question will appear here."}</h2>
+            <div
+              className={`${styles.wave} ${!muted && ["speaking", "listening"].includes(state) ? styles.moving : ""}`}
+              aria-hidden
+            >
+              {Array.from({ length: 48 }, (_, i) => (
+                <span
+                  key={i}
+                  style={{
+                    height: `${8 + Math.round(48 * Math.abs(Math.sin((i + 1) * 1.73)) * Math.sin((Math.PI * (i + 1)) / 49))}px`,
+                    animationDelay: `${-i * 53}ms`,
+                  }}
+                />
+              ))}
             </div>
             {state === "reconnecting" && (
               <p className="notice">
-                Your saved answers are safe. We’ll reconnect automatically. An
-                unfinished audio fragment may need repeating.
+                Your saved answers are safe. We’ll reconnect automatically. Your
+                original clock keeps running.
               </p>
             )}
             {remaining !== null && remaining < 60000 && remaining > 0 && (
-              <p className="subtle">
+              <p className={styles.hint}>
                 Less than a minute remains. The interview will end at the time
                 cap.
               </p>
             )}
-            <div className="call-controls">
+            <div className={styles.controls}>
               <button
-                className={`control ${muted ? "selected" : ""}`}
+                className={muted ? styles.selected : ""}
+                aria-pressed={muted}
                 onClick={() => {
                   const next = !muted;
                   setMuted(next);
                   if (voice.current) voice.current.muted = next;
                 }}
-                aria-pressed={muted}
               >
-                {muted ? "◉ Unmute" : "◉ Mute"}
+                <span aria-hidden>
+                  <svg
+                    width="22"
+                    height="22"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.7"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <rect x="9" y="2" width="6" height="12" rx="3" />
+                    <path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8" />
+                    {muted && <path d="m3 3 18 18" />}
+                  </svg>
+                </span>
+                {muted ? "Unmute" : "Mute"}
+              </button>
+              <button onClick={() => voice.current?.send({ type: "repeat" })}>
+                <span aria-hidden>
+                  <svg
+                    width="22"
+                    height="22"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.7"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5M20 7v5" />
+                  </svg>
+                </span>
+                Repeat question
               </button>
               <button
-                className="control"
-                onClick={() => voice.current?.send({ type: "repeat" })}
-              >
-                ↻ Repeat question
-              </button>
-              <button
-                className="control end"
+                className={styles.end}
                 onClick={() => setEndConfirm(true)}
               >
+                <span aria-hidden>
+                  <svg
+                    width="22"
+                    height="22"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.7"
+                    strokeLinecap="round"
+                  >
+                    <path d="m6 6 12 12M18 6 6 18" />
+                  </svg>
+                </span>
                 End interview
               </button>
             </div>
             {endConfirm && (
-              <div
-                className="notice"
+              <section
+                className={`panel ${styles.confirm}`}
                 role="alertdialog"
+                aria-modal="false"
                 aria-label="End interview"
               >
-                <p>
-                  Finish now? Your committed answers will be saved for review.
-                </p>
+                <h3>Finish your interview?</h3>
+                <p>Your committed answers will be saved for review.</p>
                 <div className="actions">
                   <button className="button" onClick={end}>
-                    Finish & save
+                    Finish &amp; save
                   </button>
                   <button
                     className="button secondary"
                     onClick={() => setEndConfirm(false)}
                   >
-                    Keep going
+                    Keep talking
                   </button>
                 </div>
-              </div>
+              </section>
             )}
+            <div className={styles.elapsed}>
+              <div
+                role="progressbar"
+                aria-label="Interview elapsed time"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(progress * 100)}
+              >
+                <span style={{ width: `${progress * 100}%` }} />
+              </div>
+              <p>
+                Your audio is transcribed live and isn’t saved. Say “give me a
+                second” or “pass” any time.
+              </p>
+            </div>
           </>
         )}
         {stage === "done" && (
-          <div className="receipt">
-            <span className="receipt-mark" aria-hidden>
+          <section className={`panel ${styles.receipt}`}>
+            <span className={styles.receiptMark} aria-hidden>
               ✓
             </span>
-            <div className="eyebrow">Interview saved</div>
-            <h1>
-              Thank you for
-              <br />
-              the conversation.
-            </h1>
+            <span className="badge">Interview saved</span>
+            <h1>Your interview has been saved.</h1>
             <p>
-              Your committed answers have been saved. The recruiter will review
-              your interview when the assessment is ready.
+              Your committed answers are with{" "}
+              {info?.recruiter_name || "the recruiter"}. They’ll review them
+              when the assessment is ready.
             </p>
-            <p className="subtle">
-              You can close this page. Your interview data expires after 30
-              days.
-            </p>
-            {info?.resume && (
-              <small>Receipt: {info.resume.id.slice(0, 12)}</small>
-            )}
-          </div>
+            <dl>
+              <div>
+                <dt>Report</dt>
+                <dd>Prepared for the recruiter separately</dd>
+              </div>
+              <div>
+                <dt>Retention</dt>
+                <dd>30 days from creation, or sooner if deleted</dd>
+              </div>
+              {info?.resume && (
+                <div>
+                  <dt>Reference</dt>
+                  <dd>{info.resume.id.slice(0, 12)}</dd>
+                </div>
+              )}
+            </dl>
+            <p>You can close this tab.</p>
+          </section>
         )}
         {stage === "declined" && (
-          <div className="receipt">
-            <div className="eyebrow">Your choice is respected</div>
+          <section className={`panel ${styles.receipt}`}>
+            <span className="badge">Your choice is respected</span>
             <h1>No interview started.</h1>
             <p>
-              Your microphone was not accessed. You can close this page or
-              contact the recruiter about another way to interview.
+              No microphone access was requested. No audio or transcript was
+              recorded.
             </p>
-          </div>
+            <button
+              className="button secondary"
+              onClick={() => setStage("intro")}
+            >
+              Review consent again
+            </button>
+          </section>
         )}
         {stage === "removed" && (
-          <div className="receipt">
+          <section className={`panel ${styles.receipt}`}>
             <h1>This attempt is no longer available.</h1>
             <p>The interview was deleted. Your microphone has stopped.</p>
-          </div>
+          </section>
         )}
         {error && (
           <div className="error" role="alert">
@@ -473,16 +576,59 @@ export default function Candidate({
                 className="text-button"
                 onClick={() => voice.current?.send({ type: "retry" })}
               >
-                Retry saved turn →
+                Retry saved turn
               </button>
             )}
           </div>
         )}
       </main>
-      <footer className="candidate-footer">
+      <footer className={styles.footer}>
         <span>AI interview · Your answers, in your words</span>
-        <Link href="/privacy">Privacy & retention</Link>
+        <Link href="/privacy">Privacy &amp; retention</Link>
       </footer>
     </div>
+  );
+}
+
+function PreparationSteps({
+  active,
+  duration,
+}: {
+  active: 1 | 2;
+  duration: number;
+}) {
+  const steps = [
+    "Agree to how your data is used",
+    "Check your microphone and speakers",
+    "Interview",
+    "Confirmation",
+  ];
+  return (
+    <ol className={styles.steps} aria-label="Interview steps">
+      {steps.map((step, i) => (
+        <li key={step}>
+          <span
+            className={i + 1 === active ? styles.activeStep : ""}
+            aria-current={i + 1 === active ? "step" : undefined}
+          >
+            {i + 1 < active ? "✓" : i + 1}
+          </span>
+          <div>
+            <strong>{step}</strong>
+            <small>
+              {i + 1 === active
+                ? "You’re here"
+                : i === 2
+                  ? `Up to ${duration} minutes, starting when you begin`
+                  : i === 3
+                    ? "A receipt of your saved interview"
+                    : i === 1
+                      ? "About one minute"
+                      : "Saved"}
+            </small>
+          </div>
+        </li>
+      ))}
+    </ol>
   );
 }

@@ -20,7 +20,7 @@ def main():
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto("http://localhost:3000/")
-        page.get_by_role("heading", name="Good interviews start with listening.").wait_for()
+        page.get_by_role("heading", name="A first-round interview that actually listens.").wait_for()
         page.screenshot(path=str(output / "landing-desktop.png"), full_page=True)
         page.goto("http://localhost:3000/sample")
         page.get_by_role("button", name="Supporting evidence").click()
@@ -56,6 +56,19 @@ def main():
         assert page.get_by_label("Time cap (minutes, up to 30)").input_value() == "15"
         page.unroute("**/api/setup/suggest")
         page.get_by_label("Role", exact=True).fill("Browser smoke · Backend Engineer")
+        competency = page.locator(".competency-editor").first
+        expectation = competency.get_by_label("What should a good answer demonstrate?")
+        original = expectation.input_value()
+        expectation.fill("")
+        competency.locator("summary").click()
+        page.get_by_role("button", name="Save draft", exact=True).click()
+        assert competency.evaluate("element => element.open")
+        assert expectation.evaluate("element => element === document.activeElement")
+        expectation.fill(original)
+        page.get_by_role("button", name="Add competency", exact=False).click()
+        added = page.locator(".competency-editor").last
+        assert added.evaluate("element => element.open")
+        added.get_by_role("button", name="Remove competency").click()
         assert page.get_by_role("button", name="Save draft before publishing").is_disabled()
         page.get_by_role("button", name="Save draft", exact=True).click()
         page.get_by_role("status").filter(has_text="Draft saved").wait_for()

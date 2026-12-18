@@ -176,7 +176,7 @@ async def main():
                 ]
                 await page.get_by_role("button", name="End interview", exact=True).click()
                 await page.get_by_role("button", name="Finish & save").click()
-                await page.get_by_role("heading", name="Thank you for the conversation.").wait_for(
+                await page.get_by_role("heading", name="Your interview has been saved.").wait_for(
                     timeout=15000
                 )
                 result["completed"] = True

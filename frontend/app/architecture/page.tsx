@@ -1,168 +1,131 @@
 import Link from "next/link";
 import { Nav } from "@/components/Nav";
+import { PublicFooter } from "@/components/PublicFooter";
+import {
+  ComponentDiagram,
+  TurnDiagram,
+} from "@/components/ArchitectureDiagrams";
+import styles from "@/components/public.module.css";
 
 export const metadata = { title: "Architecture" };
 export default function Architecture() {
   return (
     <>
       <Nav />
-      <main id="main" className="wrap">
-        <section className="architecture-hero">
-          <div className="eyebrow">Built to listen. Designed to recover.</div>
-          <h1>
-            One conversation.
-            <br />
-            Clear ownership.
-          </h1>
-          <p>
-            Voice transport, interview progression and evidence assessment have
-            different responsibilities. Keeping their boundaries explicit makes
+      <main id="main">
+        <section className={`wrap ${styles.archHero}`}>
+          <p className="eyebrow">Built to listen. Designed to recover.</p>
+          <h1 className="d1">One conversation. Clear ownership.</h1>
+          <p className={styles.lead}>
+            Voice transport, interview progression and evidence review have
+            different jobs. Keeping their boundaries explicit makes
             interruptions, recovery and private parallel sessions easier to
             verify.
           </p>
-          <span className="badge">
-            Implementation in development · No live capacity claim yet
-          </span>
+          <div className={styles.archBadges}>
+            <span className="badge outline">Implementation in progress</span>
+            <span className="badge outline">
+              No concurrency claim beyond the measured checks below
+            </span>
+          </div>
+          <nav className={styles.pageNav} aria-label="On this page">
+            <a href="#design">Working design</a>
+            <a href="#turn">One live turn</a>
+            <a href="#recover">Recovery</a>
+            <a href="#roles">Roles</a>
+            <a href="#measured">Measured</a>
+            <a href="#scale">Path to 10,000+</a>
+          </nav>
         </section>
-        <section className="architecture-section">
-          <h2>The working design</h2>
-          <p>
+        <section id="design" className={`wrap ${styles.archSection}`}>
+          <h2 className="d2">The working design</h2>
+          <p className={styles.lead}>
             A small deployment: Next.js, one asynchronous FastAPI process,
-            PostgreSQL and external speech/model providers. The interview engine
-            is built for Hirerin; selected voice primitives are adapted from
-            Gyaanu.
+            PostgreSQL and external speech and model providers. Selected voice
+            primitives are adapted from Gyaanu; interview progression is built
+            for HireRin.
           </p>
-          <figure className="diagram">
-            <div className="diagram-row">
-              <div className="diagram-box">
-                <strong>Candidate browser</strong>
-                <small>
-                  Consent · AudioWorklet · Local flush
-                  <br />
-                  Generation-aware playback
-                </small>
-              </div>
-              <span className="diagram-arrow" aria-hidden>
-                ⇄
-              </span>
-              <div className="diagram-box">
-                <strong>HTTPS / WebSockets</strong>
-                <small>
-                  Caddy → FastAPI
-                  <br />
-                  Private attempt credential
-                </small>
-              </div>
-              <span className="diagram-arrow" aria-hidden>
-                ⇄
-              </span>
-              <div className="diagram-box">
-                <strong>Voice session</strong>
-                <small>
-                  Bounded buffers · VAD
-                  <br />
-                  Cancellation · Playback acknowledgements
-                </small>
-              </div>
-            </div>
-            <div className="diagram-row diagram-sub">
-              <div className="diagram-box">
-                <strong>Gnani</strong>
-                <small>Streaming STT + TTS</small>
-              </div>
-              <div className="diagram-box">
-                <strong>Interview controller</strong>
-                <small>
-                  LangGraph at turn boundaries
-                  <br />
-                  Deadline · Required coverage · One writer
-                </small>
-              </div>
-              <div className="diagram-box">
-                <strong>PostgreSQL</strong>
-                <small>
-                  Frozen plans · Committed turns
-                  <br />
-                  Checkpoints · Durable evaluation jobs
-                </small>
-              </div>
-            </div>
-            <figcaption>
-              Audio frames stay outside LangGraph. Every mutable session object
-              belongs to exactly one attempt.
-            </figcaption>
-          </figure>
+          <ComponentDiagram />
         </section>
-        <section className="architecture-section">
-          <h2>One live turn, including an interruption</h2>
-          <ol className="flow-list">
+        <section id="turn" className={`wrap ${styles.archSection}`}>
+          <h2 className="d2">One live turn, including an interruption</h2>
+          <p className={styles.lead}>
+            Speech is synthesized at natural sentence boundaries. Interrupting
+            is a first-class path, not an error.
+          </p>
+          <TurnDiagram />
+          <ol className={styles.sequence}>
             <li>
-              <strong>Listen & commit</strong>VAD detects speech. Gnani produces
-              a transcript within an isolated capture. The candidate turn is
-              saved before the next response starts.
+              <span className="eyebrow">01 Listen and commit</span>
+              <h3>Save the answer first</h3>
+              <p>
+                VAD ends the turn, STT finalises and the candidate’s answer is
+                committed before the next response starts.
+              </p>
             </li>
             <li>
-              <strong>Choose the next move</strong>Groq receives the latest
-              answer, bounded conversation context, frozen objectives and
-              available evidence. Code validates the action boundary before
-              speech.
+              <span className="eyebrow">02 Choose the next move</span>
+              <h3>Reason over context</h3>
+              <p>
+                The live model sees the latest answer, compact history and
+                active objectives. Code enforces ownership, persistence and
+                deadlines.
+              </p>
             </li>
             <li>
-              <strong>Speak & acknowledge</strong>Short phrases stream through
-              TTS. The browser schedules audio and confirms completed phrases;
-              generated words alone do not count as heard.
+              <span className="eyebrow">03 Speak and acknowledge</span>
+              <h3>Distinguish heard from generated</h3>
+              <p>
+                The browser schedules audio and confirms completed phrases.
+                Generated text alone is never evidence that a question was
+                heard.
+              </p>
             </li>
             <li>
-              <strong>Interrupt safely</strong>The browser stops and flushes
-              locally. The server cancels model/TTS work and advances the
-              generation. Late chunks cannot enter the new playback generation.
+              <span className="eyebrow">04 Interrupt safely</span>
+              <h3>Cancel the whole generation</h3>
+              <p>
+                The browser flushes locally. The server cancels model and speech
+                work, and late chunks from that generation are dropped.
+              </p>
             </li>
           </ol>
         </section>
-        <section className="architecture-section">
-          <h2>Recovery starts with the committed record</h2>
-          <figure className="diagram">
-            <div className="diagram-row">
-              <div className="diagram-box">
-                <strong>Connection disappears</strong>
-                <small>
-                  Release ownership when possible
-                  <br />
-                  Otherwise expire the lease
-                </small>
+        <section id="recover" className={`wrap ${styles.archSection}`}>
+          <h2 className="d2">Recovery starts from the committed record</h2>
+          <figure className={`panel ${styles.diagram}`}>
+            <div className={styles.recovery}>
+              <div>
+                <h3>Connection disappears</h3>
+                <p>
+                  Release ownership when possible, otherwise expire the lease.
+                  Unsaved microphone audio cannot be recovered.
+                </p>
               </div>
-              <span className="diagram-arrow" aria-hidden>
-                →
-              </span>
-              <div className="diagram-box">
-                <strong>Same private attempt</strong>
-                <small>
-                  Resume cookie · Same deadline
-                  <br />
-                  Committed answer is authoritative
-                </small>
+              <div>
+                <h3>Same private attempt</h3>
+                <p>
+                  The resume credential brings back the original attempt and
+                  deadline. Committed turns remain authoritative.
+                </p>
               </div>
-              <span className="diagram-arrow" aria-hidden>
-                →
-              </span>
-              <div className="diagram-box">
-                <strong>Reconcile & continue</strong>
-                <small>
-                  Recover pending work
-                  <br />
-                  Repeat an unheard question honestly
-                </small>
+              <div>
+                <h3>Reconcile and continue</h3>
+                <p>
+                  Recover pending work and repeat an unheard question honestly.
+                  Persisted evaluation jobs can be reclaimed after a restart.
+                </p>
               </div>
             </div>
             <figcaption>
-              Unsaved microphone audio is not recoverable. A persisted
-              evaluation job can be reclaimed after a process restart.
+              A graph checkpoint cannot rewind a committed answer. Stable answer
+              IDs and evaluation jobs prevent duplicate work.
             </figcaption>
           </figure>
         </section>
-        <section className="architecture-section">
-          <h2>Intelligence without competing speakers</h2>
-          <div className="architecture-grid">
+        <section id="roles" className={`wrap ${styles.archSection}`}>
+          <h2 className="d2">Intelligence without competing speakers</h2>
+          <div className={styles.archGrid}>
             <article className="panel">
               <h3>The live interviewer</h3>
               <p>
@@ -174,10 +137,10 @@ export default function Architecture() {
             <article className="panel">
               <h3>The advisory analyst</h3>
               <p>
-                Gemini analysis is optional and can be disabled. Results carry
-                the attempt, source turn, plan version and revision. Late
-                evidence can remain useful; a stale suggested question cannot
-                rewind the conversation.
+                Implemented but disabled by default. Results carry the attempt,
+                source turn, plan version and revision. A stale suggested
+                question cannot rewind the conversation. An
+                enabled-versus-disabled live comparison remains outstanding.
               </p>
             </article>
             <article className="panel">
@@ -193,36 +156,45 @@ export default function Architecture() {
               <h3>Private by default</h3>
               <p>
                 Recruiter data is isolated by ownership. A share link creates
-                independent candidate attempts; it never grants report access.
-                Raw audio is not retained. Attempt data expires after 30 days or
-                earlier deletion.
+                independent attempts; it never grants report access. Raw audio
+                is not retained. Attempt data expires after 30 days or earlier
+                deletion.
               </p>
             </article>
           </div>
         </section>
-        <section className="architecture-section">
-          <h2>What we have measured</h2>
-          <div className="panel">
-            <table className="architecture-table">
+        <section id="measured" className={`wrap ${styles.archSection}`}>
+          <h2 className="d2">What has been measured</h2>
+          <p className={styles.lead}>
+            Live, replayed and simulated results are kept apart. Nothing here
+            establishes production capacity or p95 latency.
+          </p>
+          <div
+            className={`panel ${styles.tableWrap}`}
+            tabIndex={0}
+            role="region"
+            aria-label="Validation results, horizontally scrollable"
+          >
+            <table className={styles.table}>
               <thead>
                 <tr>
-                  <th>Check</th>
-                  <th>Evidence type</th>
-                  <th>Current result</th>
+                  <th scope="col">Check</th>
+                  <th scope="col">Evidence type</th>
+                  <th scope="col">Result</th>
                 </tr>
               </thead>
               <tbody>
                 <tr>
                   <td>Two overlapping attempts from one link</td>
-                  <td>Offline integration, simulated model/speech</td>
+                  <td>Offline integration, simulated model and speech</td>
                   <td>Passed initial isolation gate</td>
                 </tr>
                 <tr>
-                  <td>Different answers → different follow-ups</td>
-                  <td>Real-model synthetic text harness</td>
+                  <td>Different answers lead to different follow-ups</td>
+                  <td>Real-model synthetic text</td>
                   <td>
-                    Adaptive probes and strong-answer progression observed.
-                    Protocol and wording failures remain documented.
+                    Adaptive probes observed. Protocol and wording failures
+                    remain documented.
                   </td>
                 </tr>
                 <tr>
@@ -236,44 +208,46 @@ export default function Architecture() {
                   <td>
                     Five reports and five attributed histories; four exact
                     markers and one model-output error. Full voice gate remains
-                    failed; human listening unverified.
+                    failed.
                   </td>
                 </tr>
                 <tr>
                   <td>Crash after commit and during evaluation</td>
                   <td>Actual API process kill, simulated providers</td>
-                  <td>Saved answer/deadline and one report recovered</td>
+                  <td>Saved answer and deadline kept; one report recovered</td>
                 </tr>
               </tbody>
             </table>
-            <p className="subtle">
-              Instrumented: speech-end to estimated audible reply, interruption
-              to estimated silence, turn detection, STT finalisation, model
-              first phrase, TTS first audio, playback queue and event-loop lag.
-              No synthetic timing is presented as live performance.
-            </p>
-            <p className="subtle">
-              Initial synthetic voice baseline: estimated speech-end to audible
-              reply median 4.95 s (2 samples). Five clients: 5.25 s (4 samples).
-              Different workloads and small samples; these are not a capacity or
-              p95 claim.
-            </p>
           </div>
-        </section>
-        <section className="architecture-section">
-          <h2>A path to 10,000+ concurrent interviews</h2>
-          <p>
-            This is a scaling design, not a demonstrated capacity. Additional
-            processes require coordinated quotas, tested ownership handoff and
-            measured per-session resource costs before rollout.
+          <p className="notice">
+            Historical synthetic baseline: estimated speech-end to audible reply
+            median 4.95 s (2 samples); five clients 5.25 s (4 samples).
+            Different workloads and small samples: these are not a capacity or
+            p95 claim.
           </p>
-          <div className="architecture-grid">
+          <p className={styles.metricsNote}>
+            Instrumented: speech-end to estimated audible reply, interruption to
+            estimated silence, turn detection, STT finalisation, model first
+            phrase, TTS first audio, playback queue and event-loop lag. Browser
+            estimates and synthetic input do not replace a human acoustic check.
+          </p>
+        </section>
+        <section id="scale" className={`wrap ${styles.archSection}`}>
+          <h2 className="d2">A path to 10,000+ concurrent interviews</h2>
+          <p>
+            <span className="badge warning">Projection, not measured</span>
+          </p>
+          <p className={styles.lead}>
+            This is a scaling design. It needs coordinated quotas, tested
+            ownership handoff and measured per-session cost before rollout.
+          </p>
+          <div className={styles.archGrid}>
             <article className="panel">
               <h3>Route and drain connections</h3>
               <p>
-                Route each live WebSocket to an owning worker. Use shared leases
-                with fencing for one writer per attempt. Drain existing calls
-                during rollout; reconnect from committed state after an owner
+                Route each WebSocket to an owning worker. Shared leases with
+                fencing keep one writer per attempt. Drain existing calls during
+                rollout and reconnect from committed state when an owner
                 disappears.
               </p>
             </article>
@@ -289,40 +263,37 @@ export default function Architecture() {
             <article className="panel">
               <h3>Budget provider capacity</h3>
               <p>
-                Quota belongs to a provider project or organisation, not to the
-                count of API keys. At two live turns per minute, 10,000
-                interviews would require roughly 20,000 live model requests per
-                minute before analyst or evaluation work. This is an
-                illustrative assumption.
+                Quota belongs to a provider project or organisation, not the
+                number of keys. At an assumed two live turns per minute, 10,000
+                interviews would need roughly 20,000 live model requests per
+                minute before analysis and evaluation.
               </p>
             </article>
             <article className="panel">
               <h3>Measure database pressure</h3>
               <p>
                 Keep connections out of remote waits, pool access, batch
-                diagnostics and prune expired checkpoints. Profile turn writes,
-                job claims and retention work. Add partitioning or separate
-                worker pools only when measured pressure warrants them.
+                diagnostics and prune expired checkpoints. Add partitioning or
+                separate worker pools only when measured pressure warrants them.
               </p>
             </article>
           </div>
         </section>
-        <section className="closing">
-          <h2>
-            Architecture is useful when
-            <br />
-            the behaviour can be checked.
+        <section className={`wrap ${styles.closing}`}>
+          <h2 className="d2">
+            Architecture is useful when the behaviour can be checked.
           </h2>
-          <Link href="/sample" className="text-link">
-            Inspect a synthetic assessment ↗
-          </Link>
+          <div className={`actions ${styles.actions}`}>
+            <Link className="button" href="/sample">
+              Inspect a sample report
+            </Link>
+            <Link className="button secondary" href="/signin">
+              Create an interview
+            </Link>
+          </div>
         </section>
       </main>
-      <footer className="wrap footer">
-        <span>HireRin. Measurements before claims.</span>
-        <Link href="/privacy">Privacy & retention</Link>
-        <Link href="/">Home</Link>
-      </footer>
+      <PublicFooter />
     </>
   );
 }

@@ -135,7 +135,7 @@ def main():
         call.screenshot(path=str(output / "candidate.png"), full_page=True)
         call.get_by_role("button", name="End interview", exact=True).click()
         call.get_by_role("button", name="Finish & save").click()
-        call.get_by_role("heading", name="Thank you for the conversation.").wait_for(timeout=12000)
+        call.get_by_role("heading", name="Your interview has been saved.").wait_for(timeout=12000)
         page.reload()
         page.get_by_role("link", name="Attempt 1", exact=False).click()
         page.wait_for_url("**/attempts/*")

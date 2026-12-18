@@ -2,7 +2,7 @@
 import { Suspense, use, useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { Nav } from "@/components/Nav";
+import { WorkspaceShell } from "@/components/WorkspaceShell";
 import { AssessmentView } from "@/components/AssessmentView";
 import { api } from "@/lib/api";
 import type { Attempt } from "@/lib/types";
@@ -39,23 +39,20 @@ function AttemptContent({ id }: { id: string }) {
     return () => clearInterval(timer);
   }, [load]);
   return (
-    <>
-      <Nav recruiter />
-      <main id="main" className="wrap workspace">
-        <Link className="back" href={returnTo}>
-          ← Back to results
-        </Link>
-        {error && (
-          <p role="alert" className="error">
-            {error}
-          </p>
-        )}
-        {attempt ? (
-          <AssessmentView attempt={attempt} reload={load} />
-        ) : (
-          !error && <div className="panel skeleton" />
-        )}
-      </main>
-    </>
+    <WorkspaceShell>
+      <Link className="back" href={returnTo}>
+        ← Back to results
+      </Link>
+      {error && (
+        <p role="alert" className="error">
+          {error}
+        </p>
+      )}
+      {attempt ? (
+        <AssessmentView attempt={attempt} reload={load} />
+      ) : (
+        !error && <div className="panel skeleton" />
+      )}
+    </WorkspaceShell>
   );
 }

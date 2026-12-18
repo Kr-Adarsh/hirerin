@@ -33,16 +33,22 @@ export function PlanEditor({
     }
   }
   return (
-    <form onSubmit={save} className="editor">
+    <form
+      onSubmit={save}
+      onInvalidCapture={(event) => {
+        const details = (event.target as HTMLElement).closest("details");
+        if (details) details.open = true;
+      }}
+      className="editor"
+    >
       <AutoConfigure
         plan={plan}
         onApply={(patch) => setPlan((p) => ({ ...p, ...patch }))}
       />
       <section className="panel">
         <div className="section-heading">
-          <span className="step">01</span>
           <div>
-            <h2>Set the scene</h2>
+            <h2>Role and context</h2>
             <p>The role and the work this person will do.</p>
           </div>
         </div>
@@ -102,76 +108,115 @@ export function PlanEditor({
       </section>
       <section className="panel">
         <div className="section-heading">
-          <span className="step">02</span>
           <div>
-            <h2>Define the bar</h2>
+            <h2>What good looks like</h2>
             <p>
               Clear expectations make the conversation and assessment useful.
             </p>
           </div>
         </div>
         {plan.competencies.map((c, i) => (
-          <fieldset className="competency-editor" key={c.id}>
-            <legend>Competency {i + 1}</legend>
-            <label>
-              Name
-              <input
-                required
-                maxLength={120}
-                value={c.name}
-                onChange={(e) =>
-                  update(
-                    "competencies",
-                    plan.competencies.map((x, j) =>
-                      j === i ? { ...x, name: e.target.value } : x,
-                    ),
-                  )
-                }
-              />
-            </label>
-            {(["expectation", "below", "meets", "exceeds"] as const).map(
-              (key) => (
-                <label key={key}>
-                  {
-                    {
-                      expectation: "What should a good answer demonstrate?",
-                      below: "Below the bar",
-                      meets: "Meets the bar",
-                      exceeds: "Exceeds the bar",
-                    }[key]
-                  }
-                  <textarea
-                    rows={2}
+          <details
+            className="competency-editor"
+            key={c.id}
+            open={i === 0 || !initial.competencies.some((x) => x.id === c.id)}
+          >
+            <summary>
+              {c.name || `Competency ${i + 1}`}
+              <span className="subtle">
+                Weight {c.weight} · Three scoring anchors
+              </span>
+            </summary>
+            <fieldset aria-label={`Competency ${i + 1}`}>
+              <div className="competency-identity">
+                <label>
+                  Name
+                  <input
                     required
-                    maxLength={key === "expectation" ? 2000 : 1000}
-                    value={c[key]}
+                    maxLength={120}
+                    value={c.name}
                     onChange={(e) =>
                       update(
                         "competencies",
                         plan.competencies.map((x, j) =>
-                          j === i ? { ...x, [key]: e.target.value } : x,
+                          j === i ? { ...x, name: e.target.value } : x,
                         ),
                       )
                     }
                   />
                 </label>
-              ),
-            )}
-            {plan.competencies.length > 1 && (
-              <button
-                type="button"
-                className="text-button danger"
-                onClick={() =>
-                  update(
-                    "competencies",
-                    plan.competencies.filter((_, j) => j !== i),
-                  )
-                }
-              >
-                Remove competency
-              </button>
-            )}
-          </fieldset>
+                <label>
+                  Weight
+                  <input
+                    type="number"
+                    required
+                    min={Number.MIN_VALUE}
+                    max={100}
+                    step="any"
+                    value={c.weight}
+                    onChange={(e) =>
+                      update(
+                        "competencies",
+                        plan.competencies.map((x, j) =>
+                          j === i
+                            ? { ...x, weight: Number(e.target.value) }
+                            : x,
+                        ),
+                      )
+                    }
+                  />
+                </label>
+              </div>
+              <div className="scoring-fields">
+                {(["expectation", "below", "meets", "exceeds"] as const).map(
+                  (key) => (
+                    <label key={key}>
+                      {
+                        {
+                          expectation: "What should a good answer demonstrate?",
+                          below: "Below the bar",
+                          meets: "Meets the bar",
+                          exceeds: "Exceeds the bar",
+                        }[key]
+                      }
+                      <textarea
+                        rows={2}
+                        required
+                        maxLength={key === "expectation" ? 2000 : 1000}
+                        value={c[key]}
+                        onChange={(e) =>
+                          update(
+                            "competencies",
+                            plan.competencies.map((x, j) =>
+                              j === i ? { ...x, [key]: e.target.value } : x,
+                            ),
+                          )
+                        }
+                      />
+                    </label>
+                  ),
+                )}
+              </div>
+              <p className="subtle">
+                Insufficient evidence is always available. Missing evidence is
+                never scored as zero.
+              </p>
+              {plan.competencies.length > 1 && (
+                <button
+                  type="button"
+                  className="text-button danger"
+                  onClick={() =>
+                    update(
+                      "competencies",
+                      plan.competencies.filter((_, j) => j !== i),
+                    )
+                  }
+                >
+                  Remove competency
+                </button>
+              )}
+            </fieldset>
+          </details>
         ))}
         <button
           type="button"
@@ -346,29 +391,6 @@ export function PlanEditor({
                 }
               />
             </label>
-          </div>
-          <h3>Competency weights</h3>
-          <div className="form-grid">
-            {plan.competencies.map((c, i) => (
-              <label key={c.id}>
-                {c.name || `Competency ${i + 1}`}
-                <input
-                  type="number"
-                  min={0.01}
-                  max={100}
-                  step="any"
-                  value={c.weight}
-                  onChange={(e) =>
-                    update(
-                      "competencies",
-                      plan.competencies.map((x, j) =>
-                        j === i ? { ...x, weight: Number(e.target.value) } : x,
-                      ),
-                    )
-                  }
-                />
-              </label>
-            ))}
           </div>
           <label>
             Additional guidance

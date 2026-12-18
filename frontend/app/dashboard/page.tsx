@@ -3,7 +3,7 @@
 import { Suspense, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Nav } from "@/components/Nav";
+import { WorkspaceShell } from "@/components/WorkspaceShell";
 import { api } from "@/lib/api";
 import type { Interview, Plan, ResultRow } from "@/lib/types";
 import styles from "@/components/workspace.module.css";
@@ -218,204 +218,200 @@ function Workspace() {
     </button>
   );
   return (
-    <div className={styles.shell}>
-      <Nav recruiter section={view} />
-      <main id="main" className={styles.main}>
-        <div className={styles.heading}>
-          <div>
-            <h1>{view === "results" ? "Results" : "Interviews"}</h1>
-            <p>
-              {view === "results"
-                ? "Candidate interviews, newest first."
-                : "Manage your plans and candidate links."}
-            </p>
-          </div>
-          {interviews?.length !== 0 && createButton}
+    <WorkspaceShell section={view}>
+      <div className={styles.heading}>
+        <div>
+          <h1>{view === "results" ? "Results" : "Interviews"}</h1>
+          <p>
+            {view === "results"
+              ? "Candidate interviews, newest first."
+              : "Manage your plans and candidate links."}
+          </p>
         </div>
-        {error && (
-          <div role="alert" className={styles.error}>
-            {error}
-            <button
-              onClick={() => {
-                setActionError("");
-                setRevision((n) => n + 1);
-              }}
-            >
-              Try again
-            </button>
-            <Link href="/signin">Sign in</Link>
-          </div>
-        )}
-        <div className={styles.toolbar}>
-          <label className={styles.search}>
-            <span className={styles.sr}>
-              {view === "results" ? "Search results" : "Search interviews"}
-            </span>
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.7"
-              aria-hidden
-            >
-              <circle cx="10.5" cy="10.5" r="6.5" />
-              <path d="m16 16 4.5 4.5" />
-            </svg>
-            <input
-              type="search"
-              placeholder={
-                view === "results"
-                  ? "Search candidates or roles…"
-                  : "Search interviews…"
-              }
-              value={search}
-              maxLength={120}
-              onChange={(e) => searchFor(e.target.value)}
-            />
-          </label>
-          {view === "results" && (
-            <label className={styles.filter}>
-              <span className={styles.sr}>Filter by role</span>
-              <select
-                value={role}
-                onChange={(e) => filter({ role: e.target.value })}
-              >
-                <option value="">All roles</option>
-                {roles.map((r) => (
-                  <option key={r}>{r}</option>
-                ))}
-              </select>
-            </label>
-          )}
+        {interviews?.length !== 0 && createButton}
+      </div>
+      {error && (
+        <div role="alert" className={styles.error}>
+          {error}
+          <button
+            onClick={() => {
+              setActionError("");
+              setRevision((n) => n + 1);
+            }}
+          >
+            Try again
+          </button>
+          <Link href="/signin">Sign in</Link>
+        </div>
+      )}
+      <div className={styles.toolbar}>
+        <label className={styles.search}>
+          <span className={styles.sr}>
+            {view === "results" ? "Search results" : "Search interviews"}
+          </span>
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.7"
+            aria-hidden
+          >
+            <circle cx="10.5" cy="10.5" r="6.5" />
+            <path d="m16 16 4.5 4.5" />
+          </svg>
+          <input
+            type="search"
+            placeholder={
+              view === "results"
+                ? "Search candidates or roles…"
+                : "Search interviews…"
+            }
+            value={search}
+            maxLength={120}
+            onChange={(e) => searchFor(e.target.value)}
+          />
+        </label>
+        {view === "results" && (
           <label className={styles.filter}>
-            <span className={styles.sr}>Filter by status</span>
+            <span className={styles.sr}>Filter by role</span>
             <select
-              value={view === "results" ? status : planStatus}
-              onChange={(e) =>
-                filter({
-                  [view === "results" ? "status" : "planStatus"]:
-                    e.target.value,
-                })
-              }
+              value={role}
+              onChange={(e) => filter({ role: e.target.value })}
             >
-              <option value="">All statuses</option>
-              {view === "results" ? (
-                Object.entries(statuses).map(([key, label]) => (
-                  <option value={key} key={key}>
-                    {label}
-                  </option>
-                ))
-              ) : (
-                <>
-                  <option value="open">Open</option>
-                  <option value="closed">Closed</option>
-                  <option value="draft">Draft</option>
-                </>
-              )}
+              <option value="">All roles</option>
+              {roles.map((r) => (
+                <option key={r}>{r}</option>
+              ))}
             </select>
           </label>
-          {filtered && (
-            <button className={styles.reset} onClick={clearFilters}>
-              Clear filters
-            </button>
-          )}
-        </div>
-        {scope && view === "results" && (
-          <div className={styles.scope}>
-            Results for {selected?.draft.role || "selected interview"}
-            <button onClick={() => filter({ interview: "" })}>
-              Show all interviews
-            </button>
-          </div>
         )}
-        <section
-          className={styles.list}
-          aria-label={
-            view === "results" ? "Interview results" : "Interview plans"
-          }
-          aria-busy={view === "results" ? loading : !interviews}
-        >
-          {(view === "results" ? !result : !interviews) && !error ? (
-            <div className={styles.loading} role="status">
-              Loading {view}…
-            </div>
-          ) : view === "results" && result?.items.length ? (
-            <>
-              <ResultsTable rows={result.items} returnTo={returnTo} />
-              <div className={styles.pagination}>
-                <span>
-                  {loading
-                    ? "Updating…"
-                    : `Showing ${page * 25 + 1}–${page * 25 + result.items.length}`}
-                </span>
-                <div>
-                  <button
-                    className={styles.secondary}
-                    disabled={!page || loading}
-                    onClick={() => filter({ page: String(page - 1) })}
-                  >
-                    Previous
-                  </button>
-                  <button
-                    className={styles.secondary}
-                    disabled={!result.has_more || loading}
-                    onClick={() => filter({ page: String(page + 1) })}
-                  >
-                    Next
-                  </button>
-                </div>
-              </div>
-            </>
-          ) : view === "interviews" && plans?.length ? (
-            <InterviewsTable
-              plans={plans}
-              copied={copied}
-              working={working}
-              copy={copy}
-              change={change}
-            />
-          ) : !error && !(view === "results" && loading) ? (
-            <div className={styles.empty}>
-              <div className={styles.emptyIcon} aria-hidden>
-                ▤
-              </div>
-              <h2>
-                {filtered
-                  ? "No matching results"
-                  : view === "interviews"
-                    ? "Create your first interview"
-                    : "No interviews to review yet"}
-              </h2>
-              <p>
-                {filtered
-                  ? "Try another search or clear your filters."
-                  : interviews?.length
-                    ? "Share a candidate link from Interviews. Completed conversations will appear here."
-                    : "Set up an interview, share its link, and review each candidate here."}
-              </p>
-              {filtered ? (
-                <button className={styles.secondary} onClick={clearFilters}>
-                  Clear filters
-                </button>
-              ) : interviews?.length ? (
-                <Link
-                  href="/dashboard?view=interviews"
+        <label className={styles.filter}>
+          <span className={styles.sr}>Filter by status</span>
+          <select
+            value={view === "results" ? status : planStatus}
+            onChange={(e) =>
+              filter({
+                [view === "results" ? "status" : "planStatus"]: e.target.value,
+              })
+            }
+          >
+            <option value="">All statuses</option>
+            {view === "results" ? (
+              Object.entries(statuses).map(([key, label]) => (
+                <option value={key} key={key}>
+                  {label}
+                </option>
+              ))
+            ) : (
+              <>
+                <option value="open">Open</option>
+                <option value="closed">Closed</option>
+                <option value="draft">Draft</option>
+              </>
+            )}
+          </select>
+        </label>
+        {filtered && (
+          <button className={styles.reset} onClick={clearFilters}>
+            Clear filters
+          </button>
+        )}
+      </div>
+      {scope && view === "results" && (
+        <div className={styles.scope}>
+          Results for {selected?.draft.role || "selected interview"}
+          <button onClick={() => filter({ interview: "" })}>
+            Show all interviews
+          </button>
+        </div>
+      )}
+      <section
+        className={styles.list}
+        aria-label={
+          view === "results" ? "Interview results" : "Interview plans"
+        }
+        aria-busy={view === "results" ? loading : !interviews}
+      >
+        {(view === "results" ? !result : !interviews) && !error ? (
+          <div className={styles.loading} role="status">
+            Loading {view}…
+          </div>
+        ) : view === "results" && result?.items.length ? (
+          <>
+            <ResultsTable rows={result.items} returnTo={returnTo} />
+            <div className={styles.pagination}>
+              <span>
+                {loading
+                  ? "Updating…"
+                  : `Showing ${page * 25 + 1}–${page * 25 + result.items.length}`}
+              </span>
+              <div>
+                <button
                   className={styles.secondary}
+                  disabled={!page || loading}
+                  onClick={() => filter({ page: String(page - 1) })}
                 >
-                  Go to interviews
-                </Link>
-              ) : (
-                createButton
-              )}
-              {!filtered && (
-                <Link className={styles.example} href="/sample">
-                  Explore an example assessment ↗
-                </Link>
-              )}
+                  Previous
+                </button>
+                <button
+                  className={styles.secondary}
+                  disabled={!result.has_more || loading}
+                  onClick={() => filter({ page: String(page + 1) })}
+                >
+                  Next
+                </button>
+              </div>
             </div>
-          ) : null}
-        </section>
-      </main>
-    </div>
+          </>
+        ) : view === "interviews" && plans?.length ? (
+          <InterviewsTable
+            plans={plans}
+            copied={copied}
+            working={working}
+            copy={copy}
+            change={change}
+          />
+        ) : !error && !(view === "results" && loading) ? (
+          <div className={styles.empty}>
+            <div className={styles.emptyIcon} aria-hidden>
+              ▤
+            </div>
+            <h2>
+              {filtered
+                ? "No matching results"
+                : view === "interviews"
+                  ? "Create your first interview"
+                  : "No interviews to review yet"}
+            </h2>
+            <p>
+              {filtered
+                ? "Try another search or clear your filters."
+                : interviews?.length
+                  ? "Share a candidate link from Interviews. Completed conversations will appear here."
+                  : "Set up an interview, share its link, and review each candidate here."}
+            </p>
+            {filtered ? (
+              <button className={styles.secondary} onClick={clearFilters}>
+                Clear filters
+              </button>
+            ) : interviews?.length ? (
+              <Link
+                href="/dashboard?view=interviews"
+                className={styles.secondary}
+              >
+                Go to interviews
+              </Link>
+            ) : (
+              createButton
+            )}
+            {!filtered && (
+              <Link className={styles.example} href="/sample">
+                Explore an example assessment ↗
+              </Link>
+            )}
+          </div>
+        ) : null}
+      </section>
+    </WorkspaceShell>
   );
 }

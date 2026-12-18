@@ -1,7 +1,20 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, timeLabel } from "@/lib/api";
 import type { Attempt } from "@/lib/types";
+import styles from "./assessment.module.css";
+
+const ratings: Record<string, string> = {
+  below: "Below the bar",
+  meets: "Meets the bar",
+  exceeds: "Exceeds the bar",
+  insufficient_evidence: "Insufficient evidence",
+};
+const coverage: Record<string, string> = {
+  untested: "Not covered",
+  partial: "Partial coverage",
+  covered: "Full coverage",
+};
 
 export function AssessmentView({
   attempt,
@@ -12,6 +25,7 @@ export function AssessmentView({
   sample?: boolean;
   reload?: () => void;
 }) {
+  const [tab, setTab] = useState("overview");
   const [highlight, setHighlight] = useState<{
     id: string;
     quote: string;
@@ -20,20 +34,45 @@ export function AssessmentView({
     attempt.reviewer_decision?.outcome || "needs_review",
   );
   const [note, setNote] = useState(attempt.reviewer_decision?.note || "");
-  const [saved, setSaved] = useState(false);
-  const [error, setError] = useState("");
-  const [deleteConfirm, setDeleteConfirm] = useState(false);
+  const [saved, setSaved] = useState(false),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState(""),
+    [deleteConfirm, setDeleteConfirm] = useState(false);
   const report = attempt.report;
-  function jump(id: string, quote: string) {
-    setHighlight({ id, quote });
-    setTimeout(
-      () =>
-        document
-          .getElementById(`turn-${id}`)
-          ?.scrollIntoView({ behavior: "smooth", block: "center" }),
-      30,
+  useEffect(() => {
+    const sync = () =>
+      setTab(
+        new URLSearchParams(location.search).get("tab") === "transcript"
+          ? "transcript"
+          : "overview",
+      );
+    sync();
+    window.addEventListener("popstate", sync);
+    return () => window.removeEventListener("popstate", sync);
+  }, []);
+  function openTab(value: string) {
+    setTab(value);
+    const query = new URLSearchParams(location.search);
+    value === "overview" ? query.delete("tab") : query.set("tab", value);
+    window.history.replaceState(
+      null,
+      "",
+      location.pathname + (query.size ? "?" + query : "") + location.hash,
     );
   }
+  function jump(id: string, quote: string) {
+    setHighlight({ id, quote });
+    openTab("transcript");
+  }
+  useEffect(() => {
+    if (tab === "transcript" && highlight)
+      document.getElementById(`turn-${highlight.id}`)?.scrollIntoView({
+        behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
+          ? "auto"
+          : "smooth",
+        block: "center",
+      });
+  }, [tab, highlight]);
   const measured =
     attempt.diagnostics?.filter((d) =>
       [
@@ -41,16 +80,25 @@ export function AssessmentView({
         "interruption_to_silence_ms",
         "event_loop_lag_ms",
         "audio_queue_age_ms",
+        "playback_gap_ms",
       ].includes(d.name),
     ) || [];
+  const date = new Date(attempt.created_at).toLocaleDateString(undefined, {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
   return (
-    <>
-      <section className="report-heading">
+    <div className={styles.report}>
+      <header className={styles.heading}>
         <div>
-          <div className="eyebrow">
-            {sample
-              ? "Synthetic sample · Not a real candidate"
-              : "Interview assessment"}
+          <div className="inline">
+            <span className="badge">{attempt.status.replaceAll("_", " ")}</span>
+            {sample && (
+              <span className="badge">
+                Synthetic sample · Not a real candidate
+              </span>
+            )}
           </div>
           <h1>
             {sample
@@ -60,251 +108,305 @@ export function AssessmentView({
           </h1>
           <p>
             {!sample && `${attempt.plan.role} · `}
-            {attempt.plan.level} · Plan v{attempt.plan_number || 1} ·{" "}
-            <span className="badge">{attempt.status.replaceAll("_", " ")}</span>
+            {attempt.plan.level} · Plan version {attempt.plan_number || 1} ·{" "}
+            {date} · English
           </p>
         </div>
-        <span className="subtle">
-          {sample ? "Example data" : `Attempt ${attempt.id.slice(0, 8)}`}
-        </span>
-      </section>
-      {sample && (
-        <p className="notice">
-          This example illustrates evidence review. It is synthetic and does not
-          demonstrate live model performance.
+        <a className="button secondary" href="#decision">
+          Record decision
+        </a>
+      </header>
+      <nav className={styles.tabs} aria-label="Assessment views">
+        <button
+          aria-current={tab === "overview" ? "page" : undefined}
+          onClick={() => openTab("overview")}
+        >
+          Overview
+        </button>
+        <button
+          aria-current={tab === "transcript" ? "page" : undefined}
+          onClick={() => openTab("transcript")}
+        >
+          Transcript
+        </button>
+      </nav>
+      {error && (
+        <p className="error" role="alert">
+          {error}
         </p>
       )}
-      {!report && (
-        <section className="panel empty">
-          <h2>
-            {attempt.status === "report_failed"
-              ? "The assessment needs another try."
-              : "Your interview is saved."}
-          </h2>
-          <p>
-            {attempt.status === "report_failed"
-              ? "A provider failure prevented assessment. The transcript is available below."
-              : "The assessment will appear when processing is complete. Committed answers remain available below."}
-          </p>
-          {attempt.status === "report_failed" && !sample && (
-            <button
-              className="button"
-              onClick={async () => {
-                await api(`/attempts/${attempt.id}/retry-report`, "POST");
-                reload?.();
-              }}
-            >
-              Retry assessment
-            </button>
-          )}
-        </section>
-      )}
-      {report && (
-        <>
-          <section className="panel summary-panel">
-            <div className="eyebrow">What the conversation showed</div>
-            <h2>{report.summary}</h2>
-            <div className="summary-columns">
-              <div>
-                <h3>Demonstrated strengths</h3>
-                {report.strengths.length ? (
-                  <ul>
-                    {report.strengths.map((s, i) => (
-                      <li key={i}>{s}</li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="subtle">
-                    No supported strengths were established.
-                  </p>
-                )}
-              </div>
-              <div>
-                <h3>Gaps & useful next steps</h3>
-                {report.gaps.length ? (
-                  <ul>
-                    {report.gaps.map((s, i) => (
-                      <li key={i}>{s}</li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="subtle">
-                    Use the competency details to identify next questions.
-                  </p>
-                )}
-              </div>
-            </div>
-            {report.needs_review.length > 0 && (
-              <div className="notice">
-                <strong>Human review needed</strong>
-                <ul>
-                  {report.needs_review.map((s, i) => (
-                    <li key={i}>{s}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
-          </section>
-          <div className="section-title">
-            <h2>Competency evidence</h2>
-            <span className="subtle">
-              Coverage and performance are separate.
-            </span>
-          </div>
-          {report.assessments.map((a) => {
-            const competency = attempt.plan.competencies.find(
-              (c) => c.id === a.competency_id,
-            );
-            return (
-              <details
-                className="panel competency-report"
-                key={a.competency_id}
-                open
-              >
-                <summary>
-                  <div>
-                    <span className="eyebrow">
-                      Competency · Weight {competency?.weight || 1}
-                    </span>
-                    <h3>{competency?.name || a.competency_id}</h3>
-                  </div>
-                  <div className="inline">
-                    <span
-                      className={`badge ${a.rating === "insufficient_evidence" ? "" : "positive"}`}
-                    >
-                      {a.rating.replaceAll("_", " ")}
-                    </span>
-                    <span className="badge">{a.coverage}</span>
-                  </div>
-                </summary>
-                <div className="competency-body">
-                  <p>{a.summary}</p>
-                  <details className="rubric">
-                    <summary>View frozen scoring anchors</summary>
-                    {competency && (
-                      <dl>
-                        <dt>Below</dt>
-                        <dd>{competency.below}</dd>
-                        <dt>Meets</dt>
-                        <dd>{competency.meets}</dd>
-                        <dt>Exceeds</dt>
-                        <dd>{competency.exceeds}</dd>
-                      </dl>
-                    )}
-                  </details>
-                  <div className="evidence-grid">
-                    {a.evidence.map((e, i) => (
-                      <button
-                        key={i}
-                        className={`evidence-card ${e.kind}`}
-                        onClick={() => jump(e.turn_id, e.quote)}
-                      >
-                        <span className="eyebrow">
-                          {e.kind === "conflicting"
-                            ? "Earlier / conflicting evidence"
-                            : "Supporting evidence"}{" "}
-                          <span aria-hidden>↗</span>
-                        </span>
-                        <blockquote>“{e.quote}”</blockquote>
-                        <p>{e.supports}</p>
-                        <small>Jump to original candidate statement →</small>
-                      </button>
-                    ))}
-                  </div>
-                  {!a.evidence.length && (
-                    <p className="subtle">
-                      No verified candidate evidence. This is not a zero score.
-                    </p>
-                  )}
-                  {a.next_question && (
-                    <p className="next-question">
-                      <strong>A useful next question</strong>
-                      <br />
-                      {a.next_question}
-                    </p>
-                  )}
-                </div>
-              </details>
-            );
-          })}
-          {report.qualifications.length > 0 && (
+      <div className={styles.layout}>
+        <div className={styles.content}>
+          {!report && (
             <section className="panel">
-              <h2>Qualifications · self-reported</h2>
-              {report.qualifications.map((q, i) => (
-                <p key={i}>{Object.values(q).join(" · ")}</p>
-              ))}
-              <small>
-                Qualifications are separate from demonstrated technical ability.
-              </small>
+              <h2>
+                {attempt.status === "report_failed"
+                  ? "The assessment needs another try."
+                  : "Your interview is saved."}
+              </h2>
+              <p>
+                {attempt.status === "report_failed"
+                  ? "The transcript is available. A provider failure prevented assessment."
+                  : "The assessment will appear when processing is complete. Committed answers remain available."}
+              </p>
+              {attempt.status === "report_failed" && !sample && (
+                <button
+                  className="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      await api(`/attempts/${attempt.id}/retry-report`, "POST");
+                      reload?.();
+                    } catch (e) {
+                      setError((e as Error).message);
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  Retry assessment
+                </button>
+              )}
             </section>
           )}
-        </>
-      )}
-      <div className="review-grid">
-        <section className="panel transcript">
-          <div className="section-title">
-            <h2>Conversation record</h2>
-            <span className="subtle">No retained raw audio</span>
-          </div>
-          {attempt.turns.length === 0 && (
-            <p className="subtle">No committed turns yet.</p>
-          )}
-          {attempt.turns.map((t) => {
-            const text =
-              t.speaker === "candidate" ? t.text : t.heard_text || t.text;
-            const match =
-              highlight?.id === t.id ? text.indexOf(highlight.quote) : -1;
-            return (
-              <article
-                key={t.id}
-                id={`turn-${t.id}`}
-                className={`transcript-turn ${highlight?.id === t.id ? "highlighted" : ""}`}
-              >
-                <div className="inline spread">
-                  <span className="eyebrow">
-                    {t.speaker === "candidate" ? "Candidate" : "HireRin"}
-                  </span>
-                  <time>{timeLabel(t.elapsed_ms)}</time>
+          {tab === "overview" && report && (
+            <>
+              <section className={`panel summary-panel ${styles.summary}`}>
+                <span className="eyebrow">What the conversation showed</span>
+                <h2>{report.summary}</h2>
+                <div className={styles.summaryColumns}>
+                  <div>
+                    <h3>Demonstrated</h3>
+                    {report.strengths.length ? (
+                      <ul>
+                        {report.strengths.map((value, i) => (
+                          <li key={i}>{value}</li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p>No supported strengths were established.</p>
+                    )}
+                  </div>
+                  <div>
+                    <h3>Gaps &amp; next questions</h3>
+                    {report.gaps.length ? (
+                      <ul>
+                        {report.gaps.map((value, i) => (
+                          <li key={i}>{value}</li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p>
+                        Use the competency evidence to identify next questions.
+                      </p>
+                    )}
+                  </div>
                 </div>
+                {report.needs_review.length > 0 && (
+                  <div className="notice">
+                    <strong>Needs human review</strong>
+                    <ul>
+                      {report.needs_review.map((value, i) => (
+                        <li key={i}>{value}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </section>
+              <div className={styles.sectionHeading}>
+                <h2>Competency evidence</h2>
                 <p>
-                  {match >= 0 && highlight ? (
-                    <>
-                      {text.slice(0, match)}
-                      <mark>{highlight.quote}</mark>
-                      {text.slice(match + highlight.quote.length)}
-                    </>
-                  ) : (
-                    text
-                  )}
+                  Coverage and performance are separate. Missing evidence is
+                  never a zero.
                 </p>
-                {t.speaker !== "candidate" && t.delivery !== "delivered" && (
-                  <small className="subtle">
-                    {t.delivery === "queued"
-                      ? "Playback not confirmed"
-                      : `Playback ${t.delivery}`}{" "}
-                    ·{" "}
-                    {t.heard_text
-                      ? "Showing the confirmed heard portion."
-                      : "Shown text was generated; it is not confirmed as heard."}
+              </div>
+              {report.assessments.map((a, index) => {
+                const skill = attempt.plan.competencies.find(
+                  (c) => c.id === a.competency_id,
+                );
+                return (
+                  <details
+                    key={a.competency_id}
+                    className={`panel ${styles.competency}`}
+                    open={index === 0}
+                  >
+                    <summary>
+                      <div>
+                        <span className="eyebrow">
+                          Weight {skill?.weight || 1}
+                        </span>
+                        <h3>{skill?.name || a.competency_id}</h3>
+                      </div>
+                      <div className={styles.badges}>
+                        <span className="badge">
+                          {coverage[a.coverage] || a.coverage}
+                        </span>
+                        <span
+                          className={`badge ${a.rating === "insufficient_evidence" ? "" : "positive"}`}
+                        >
+                          {ratings[a.rating] || a.rating}
+                        </span>
+                      </div>
+                    </summary>
+                    <div className={styles.competencyBody}>
+                      <p>{a.summary}</p>
+                      <div className={styles.evidence}>
+                        {a.evidence.map((e, i) => (
+                          <button
+                            key={i}
+                            onClick={() => jump(e.turn_id, e.quote)}
+                            className={
+                              e.kind === "conflicting" ? styles.conflicting : ""
+                            }
+                          >
+                            <span className="eyebrow">
+                              {e.kind === "conflicting"
+                                ? "Earlier / conflicting evidence"
+                                : "Supporting evidence"}
+                            </span>
+                            <blockquote>
+                              “<mark>{e.quote}</mark>”
+                            </blockquote>
+                            <p>{e.supports}</p>
+                            <small>
+                              Jump to{" "}
+                              {timeLabel(
+                                attempt.turns.find((t) => t.id === e.turn_id)
+                                  ?.elapsed_ms || 0,
+                              )}{" "}
+                              in the record →
+                            </small>
+                          </button>
+                        ))}
+                      </div>
+                      {!a.evidence.length && (
+                        <p className="subtle">
+                          No verified candidate evidence. This is not a zero
+                          score.
+                        </p>
+                      )}
+                      <details className={styles.anchors}>
+                        <summary>
+                          View frozen scoring anchors · version{" "}
+                          {attempt.plan_number || 1}
+                        </summary>
+                        {skill && (
+                          <dl>
+                            {(["below", "meets", "exceeds"] as const).map(
+                              (level) => (
+                                <div key={level}>
+                                  <dt>{ratings[level]}</dt>
+                                  <dd>{skill[level]}</dd>
+                                </div>
+                              ),
+                            )}
+                          </dl>
+                        )}
+                      </details>
+                      {a.next_question && (
+                        <div className={styles.next}>
+                          <strong>Useful next question</strong>
+                          <p>{a.next_question}</p>
+                        </div>
+                      )}
+                    </div>
+                  </details>
+                );
+              })}
+              {report.qualifications.length > 0 && (
+                <section className="panel">
+                  <h2>Qualifications · self-reported</h2>
+                  {report.qualifications.map((q, i) => (
+                    <p key={i}>{Object.values(q).join(" · ")}</p>
+                  ))}
+                  <small>
+                    Qualifications are separate from demonstrated technical
+                    ability.
                   </small>
+                </section>
+              )}
+            </>
+          )}
+          {tab === "transcript" && (
+            <section className={`panel ${styles.transcript}`}>
+              <div className={styles.sectionHeading}>
+                <h2>Conversation record</h2>
+                <p>Transcript and timestamps only. No audio retained.</p>
+                {highlight && (
+                  <button
+                    className="text-button"
+                    onClick={() => openTab("overview")}
+                  >
+                    ← Back to assessment
+                  </button>
                 )}
-                {t.metadata?.uncertain === true && (
-                  <small className="notice">
-                    Transcription uncertain · excluded from scoring until
-                    clarified
-                  </small>
-                )}
-              </article>
-            );
-          })}
-        </section>
-        <aside>
-          <section className="panel decision">
-            <div className="eyebrow">Your decision</div>
+              </div>
+              {!attempt.turns.length && (
+                <p className="subtle">No committed turns yet.</p>
+              )}
+              {attempt.turns.map((t) => {
+                const text =
+                  t.speaker === "candidate" ? t.text : t.heard_text || t.text;
+                const match =
+                  highlight?.id === t.id ? text.indexOf(highlight.quote) : -1;
+                return (
+                  <article
+                    key={t.id}
+                    id={`turn-${t.id}`}
+                    className={`${styles.turn} ${highlight?.id === t.id ? styles.highlighted : ""}`}
+                  >
+                    <div className="inline spread">
+                      <strong>
+                        {t.speaker === "candidate"
+                          ? "Candidate"
+                          : "Interviewer"}
+                      </strong>
+                      <time>{timeLabel(t.elapsed_ms)}</time>
+                    </div>
+                    <p>
+                      {match >= 0 && highlight ? (
+                        <>
+                          {text.slice(0, match)}
+                          <mark>{highlight.quote}</mark>
+                          {text.slice(match + highlight.quote.length)}
+                        </>
+                      ) : (
+                        text
+                      )}
+                    </p>
+                    {t.speaker !== "candidate" &&
+                      t.delivery !== "delivered" && (
+                        <small>
+                          Playback {t.delivery} ·{" "}
+                          {t.heard_text
+                            ? "Showing the confirmed heard portion."
+                            : "Generated text; not confirmed as heard."}
+                        </small>
+                      )}
+                    {t.metadata?.uncertain === true && (
+                      <p className="notice">
+                        Transcription uncertain · excluded from scoring until
+                        clarified
+                      </p>
+                    )}
+                  </article>
+                );
+              })}
+            </section>
+          )}
+        </div>
+        <aside className={styles.sidebar}>
+          <section id="decision" className={`panel ${styles.decision}`}>
+            <span className="eyebrow">Your decision</span>
             <h2>You make the call.</h2>
-            <p className="subtle">
-              Recorded separately from the generated assessment.
-            </p>
+            <p>Recorded separately from the generated assessment.</p>
+            {attempt.reviewer_decision && (
+              <p className={styles.recorded}>
+                Recorded:{" "}
+                {attempt.reviewer_decision.outcome.replaceAll("_", " ")}
+              </p>
+            )}
             <label>
               Outcome
               <select
@@ -323,8 +425,8 @@ export function AssessmentView({
               Reviewer note
               <textarea
                 rows={4}
-                value={note}
                 maxLength={4000}
+                value={note}
                 onChange={(e) => {
                   setNote(e.target.value);
                   setSaved(false);
@@ -334,7 +436,9 @@ export function AssessmentView({
             </label>
             <button
               className="button full"
+              disabled={busy}
               onClick={async () => {
+                setBusy(true);
                 setError("");
                 try {
                   if (!sample)
@@ -345,37 +449,43 @@ export function AssessmentView({
                   setSaved(true);
                 } catch (e) {
                   setError((e as Error).message);
+                } finally {
+                  setBusy(false);
                 }
               }}
             >
-              {saved
-                ? sample
-                  ? "Sample decision previewed ✓"
-                  : "Decision saved ✓"
-                : "Save decision"}
+              {busy
+                ? "Saving…"
+                : saved
+                  ? sample
+                    ? "Sample decision previewed ✓"
+                    : "Decision saved ✓"
+                  : "Save decision"}
             </button>
-            {sample && <small>This sample action stays in your browser.</small>}
-            {error && (
-              <p role="alert" className="error">
-                {error}
+            {saved && (
+              <p role="status">
+                {sample
+                  ? "This sample decision stays in your browser."
+                  : "Decision saved."}
               </p>
             )}
+            {sample && !saved && (
+              <small>This sample action stays in your browser.</small>
+            )}
           </section>
-          <details className="panel diagnostics">
+          <details className={`panel ${styles.diagnostics}`}>
             <summary>Interview diagnostics</summary>
             {sample ? (
-              <p className="subtle">
-                No measured latency is shown for synthetic data.
-              </p>
-            ) : measured.length === 0 ? (
-              <p className="subtle">No measurements have been recorded yet.</p>
+              <p>No measured latency is shown for synthetic data.</p>
+            ) : !measured.length ? (
+              <p>No measurements have been recorded yet.</p>
             ) : (
               <dl>
                 {Array.from(new Set(measured.map((d) => d.name))).map(
                   (name) => {
-                    const rows = measured.filter((d) => d.name === name);
-                    const sorted = rows
-                      .map((r) => r.value)
+                    const values = measured.filter((d) => d.name === name);
+                    const sorted = values
+                      .map((d) => d.value)
                       .sort((a, b) => a - b);
                     return (
                       <div key={name}>
@@ -384,7 +494,7 @@ export function AssessmentView({
                           {sorted[Math.floor(sorted.length / 2)].toFixed(0)} ms
                           median{" "}
                           <small>
-                            ({rows.length} samples, {rows[0].kind})
+                            ({values.length} samples, {values[0].kind})
                           </small>
                         </dd>
                       </div>
@@ -393,28 +503,34 @@ export function AssessmentView({
                 )}
               </dl>
             )}
-            <p className="subtle">
-              Client timing uses the audio clock and reported device latency. It
-              estimates audible playback; real listening checks are still
-              required.
+            <p>
+              Client timing estimates playback using the audio clock and
+              reported device latency. It does not replace real listening.
             </p>
           </details>
           {!sample && (
-            <section className="panel deletion">
+            <section className={`panel ${styles.retention}`}>
               <h3>Retention</h3>
-              <p className="subtle">
+              <p>
                 Expires {new Date(attempt.expires_at).toLocaleDateString()}.
-                Deleting removes the transcript, assessment and checkpoints.
+                Deletion removes the transcript, assessment and checkpoints.
               </p>
               {deleteConfirm ? (
                 <>
                   <p>Delete this attempt permanently?</p>
                   <div className="actions">
                     <button
+                      disabled={busy}
                       className="button danger-button small"
                       onClick={async () => {
-                        await api(`/attempts/${attempt.id}`, "DELETE");
-                        location.assign("/dashboard");
+                        setBusy(true);
+                        try {
+                          await api(`/attempts/${attempt.id}`, "DELETE");
+                          location.assign("/dashboard");
+                        } catch (e) {
+                          setError((e as Error).message);
+                          setBusy(false);
+                        }
                       }}
                     >
                       Delete attempt
@@ -439,6 +555,6 @@ export function AssessmentView({
           )}
         </aside>
       </div>
-    </>
+    </div>
   );
 }

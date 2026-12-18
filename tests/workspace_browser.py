@@ -130,7 +130,7 @@ def main():
     output = Path("tests/artifacts/refinement")
     output.mkdir(parents=True, exist_ok=True)
     plans, rows = fixtures()
-    requests, errors = [], []
+    requests, errors, decisions = [], [], {}
     with sync_playwright() as p:
         browser = p.chromium.launch(
             executable_path="/usr/bin/google-chrome", headless=True, args=["--no-sandbox"]
@@ -147,6 +147,8 @@ def main():
             query = parse_qs(urlparse(request.request.url).query)
             method = request.request.method
             requests.append((method, path))
+            if path == "/api/health":
+                return request.fulfill(json={"google_configured": True, "local_development_login": True})
             if path == "/api/auth/me":
                 return request.fulfill(json={"name": "Alex Morgan", "email": "alex@example.test"})
             if path == "/api/results":
@@ -181,8 +183,14 @@ def main():
             if path.startswith("/api/interviews/"):
                 return request.fulfill(json=plans[0])
             if path.startswith("/api/attempts/"):
-                row = next(r for r in rows if r["id"] == path.rsplit("/", 1)[-1])
-                return request.fulfill(json=assessment(row))
+                attempt_id = path.split("/")[3]
+                if path.endswith("/decision") and method == "PUT":
+                    decisions[attempt_id] = request.request.post_data_json
+                    return request.fulfill(json={"ok": True})
+                row = next(r for r in rows if r["id"] == attempt_id)
+                report = assessment(row)
+                report["reviewer_decision"] = decisions.get(attempt_id)
+                return request.fulfill(json=report)
             if path.startswith("/api/candidate/"):
                 if method == "POST":
                     assert request.request.post_data_json["display_name"] == "Jordan Review"
@@ -218,7 +226,29 @@ def main():
         page.get_by_role("link", name="View report for Sam Patel").click()
         expect(page.get_by_role("heading", name="Sam Patel", exact=True)).to_be_visible()
         page.screenshot(path=str(output / "theme-report-desktop.png"))
+        page.get_by_role("button", name="Supporting evidence").click()
+        expect(page.locator("mark")).to_have_text("unique order key")
+        assert parse_qs(urlparse(page.url).query)["tab"] == ["transcript"]
         page.reload()
+        expect(page.get_by_role("button", name="Transcript", exact=True)).to_have_attribute(
+            "aria-current", "page"
+        )
+        expect(page.get_by_text("I would enforce a unique order key in the database.")).to_be_visible()
+        page.get_by_role("button", name="Overview", exact=True).click()
+        page.get_by_role("combobox", name="Outcome", exact=True).select_option("advance")
+        page.get_by_label("Reviewer note").fill("Review the provider recovery gap in the next round.")
+        page.get_by_role("button", name="Save decision", exact=True).click()
+        expect(page.get_by_role("status")).to_have_text("Decision saved.")
+        assert decisions["000001result"]["outcome"] == "advance"
+        page.reload()
+        expect(page.get_by_role("combobox", name="Outcome", exact=True)).to_have_value("advance")
+        expect(page.get_by_label("Reviewer note")).to_have_value(
+            "Review the provider recovery gap in the next round."
+        )
+        page.set_viewport_size({"width": 390, "height": 844})
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth"), "report mobile"
+        page.screenshot(path=str(output / "theme-report-mobile.png"), full_page=True)
+        page.set_viewport_size({"width": 1366, "height": 768})
         expect(page.get_by_role("heading", name="Sam Patel", exact=True)).to_be_visible()
         page.get_by_role("link", name="Back to results").click()
         expect(page.get_by_role("searchbox", name="Search results")).to_have_value("Sam")

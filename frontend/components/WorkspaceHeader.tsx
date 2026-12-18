@@ -34,7 +34,7 @@ export function WorkspaceHeader({
     }
   }
   return (
-    <header className={styles.header}>
+    <aside className={styles.header} aria-label="Recruiter workspace">
       <div className={styles.headerInner}>
         <Brand href="/dashboard" label="HireRin workspace" />
         <nav className={styles.tabs} aria-label="Workspace">
@@ -42,12 +42,19 @@ export function WorkspaceHeader({
             href="/dashboard"
             aria-current={active === "results" ? "page" : undefined}
           >
+            <svg viewBox="0 0 24 24" aria-hidden>
+              <circle cx="9" cy="8" r="3" />
+              <path d="M3 20c0-7 12-7 12 0M17 5a3 3 0 0 1 0 6M18 14c2 1 3 3 3 6" />
+            </svg>
             Results
           </Link>
           <Link
             href="/dashboard?view=interviews"
             aria-current={active === "interviews" ? "page" : undefined}
           >
+            <svg viewBox="0 0 24 24" aria-hidden>
+              <path d="M5 5h14M5 12h14M5 19h9" />
+            </svg>
             Interviews
           </Link>
         </nav>
@@ -73,6 +80,6 @@ export function WorkspaceHeader({
           </div>
         </details>
       </div>
-    </header>
+    </aside>
   );
 }
