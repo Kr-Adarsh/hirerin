@@ -243,6 +243,9 @@ async def main():
             and {r["committed_by"][0] for r in results["reports"]} == set(markers)
             and all(set(r["marker_matches"]).issubset(r["committed_by"]) for r in results["reports"])
         )
+        results["speech_service_gate"] = all(
+            c.get("completed") and not c.get("service_errors") for c in results["clients"]
+        )
         for c in clients:
             await c["context"].close()
         await browser.close()
@@ -254,6 +257,7 @@ async def main():
                 "completed_clients": sum(c.get("completed", False) for c in results["clients"]),
                 "exact_marker_gate": results["exact_marker_gate"],
                 "attributed_histories_gate": results["attributed_histories_gate"],
+                "speech_service_gate": results["speech_service_gate"],
                 "ready_reports": sum(r["report_ready"] for r in results["reports"]),
                 "failures": results["failures"],
                 "artifact": str(output / "results.json"),
@@ -264,6 +268,7 @@ async def main():
     if (
         not results["exact_marker_gate"]
         or not results["attributed_histories_gate"]
+        or not results["speech_service_gate"]
         or results["failures"]
         or not all(r["report_ready"] for r in results["reports"])
     ):
@@ -275,4 +280,6 @@ if __name__ == "__main__":
         asyncio.run(main())
     except Exception as exc:
         # Playwright request errors can include cookies; keep raw exceptions private.
-        raise SystemExit(f"Synthetic concurrency run failed: {type(exc).__name__}. Inspect its artifact.") from None
+        raise SystemExit(
+            f"Synthetic concurrency run failed: {type(exc).__name__}. Inspect its artifact."
+        ) from None

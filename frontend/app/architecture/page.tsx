@@ -234,9 +234,9 @@ export default function Architecture() {
                   <td>Five overlapping browser audio clients</td>
                   <td>Live providers, synthetic microphone input</td>
                   <td>
-                    Initial run: five reports, four exact markers and one empty
-                    TTS response. Retest in progress; human listening
-                    unverified.
+                    Five reports and five attributed histories; four exact
+                    markers and one model-output error. Full voice gate remains
+                    failed; human listening unverified.
                   </td>
                 </tr>
                 <tr>
