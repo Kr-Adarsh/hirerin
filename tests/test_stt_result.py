@@ -120,3 +120,47 @@ async def test_cancelled_result_waiter_still_cancels_capture_and_releases_permit
         await waiter
     await asyncio.wait_for(capture.close(), 1)
     assert slots._value == 1 and capture.task.done()
+
+
+async def test_waited_capture_preserves_multiple_provider_utterances_and_correction(monkeypatch):
+    committed = asyncio.Event()
+
+    class Socket:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def recv(self):
+            return json.dumps({"type": "connected", "config": {"sample_rate": 16000, "chunk_size": 512}})
+
+        async def send(self, value):
+            if isinstance(value, str):
+                committed.set()
+
+        async def __aiter__(self):
+            for index, text in enumerate(
+                ["I would retry the charge.", "Actually, only retry the status lookup."], 1
+            ):
+                yield json.dumps({"type": "speech_start", "utterance_id": str(index)})
+                yield json.dumps(
+                    {
+                        "type": "transcript",
+                        "utterance_id": str(index),
+                        "segment_index": index,
+                        "text": text,
+                        "is_final": True,
+                    }
+                )
+            await committed.wait()
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr("backend.voice.connect", lambda *args, **kwargs: Socket())
+    capture = Capture("fixture", metric, asyncio.Semaphore(1))
+    try:
+        text, metadata = await asyncio.wait_for(capture.finish(), 1)
+        assert text == "I would retry the charge. Actually, only retry the status lookup."
+        assert not metadata["uncertain"]
+    finally:
+        await capture.close()

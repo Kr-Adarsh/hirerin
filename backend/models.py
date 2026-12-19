@@ -66,6 +66,7 @@ class LiveAction(Model):
     objective_id: str | None = None
     required_question_id: str | None = None
     covered_question_ids: list[str] = Field(default_factory=list)
+    wait_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 
 
 class SetupRequest(Model):

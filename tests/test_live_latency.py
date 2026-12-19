@@ -150,7 +150,8 @@ async def test_close_flush_does_not_launch_background_work():
     async def attempt(*args):
         return {"status": "active", "started_at": now()}
 
-    async def commit(*args):
+    async def commit(*args, preserve_partial=False):
+        assert not preserve_partial
         return {"id": "saved", "request_id": args[2]}, True
 
     store = SimpleNamespace(one=existing, attempt=attempt, commit_answer=commit)

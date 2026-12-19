@@ -1,4 +1,17 @@
 type VoiceEvent = { type: string; [key: string]: unknown };
+type InputState = "collecting" | "waiting" | "listening";
+
+const INPUT_STATES = new Set<InputState>([
+  "collecting",
+  "waiting",
+  "listening",
+]);
+
+function parseInputState(value: unknown): InputState | null {
+  return typeof value === "string" && INPUT_STATES.has(value as InputState)
+    ? (value as InputState)
+    : null;
+}
 
 export class VoiceClient {
   context: AudioContext | null = null;
@@ -15,6 +28,7 @@ export class VoiceClient {
   timers = new Set<ReturnType<typeof setTimeout>>();
   blocked = false;
   speaking = false;
+  inputState: InputState = "listening";
   voiced = 0;
   quiet = 0;
   lastSpeechEnd: number | null = null;
@@ -75,6 +89,10 @@ export class VoiceClient {
       throw e;
     }
   }
+  setMuted(muted: boolean) {
+    this.muted = muted;
+    this.send({ type: "microphone", muted });
+  }
   testSpeaker() {
     if (!this.context) return;
     void this.context.resume();
@@ -124,6 +142,12 @@ export class VoiceClient {
           );
           this.send({ type: "interrupt" });
           this.onEvent({ type: "state", state: "listening" });
+        } else if (
+          !this.speaking &&
+          (this.inputState === "waiting" || this.inputState === "collecting")
+        ) {
+          this.inputState = "listening";
+          this.onEvent({ type: "state", state: "listening" });
         }
       }
       this.lastSpeechEnd = performance.now();
@@ -148,6 +172,7 @@ export class VoiceClient {
   }
   connect(share: string) {
     if (this.closed) return;
+    this.inputState = "listening";
     this.onEvent({
       type: "state",
       state: this.retries ? "reconnecting" : "connecting",
@@ -173,6 +198,8 @@ export class VoiceClient {
           this.retries = 0;
           this.generation = Number(event.generation);
           this.blocked = false;
+          this.inputState = parseInputState(event.state) ?? "listening";
+          this.send({ type: "microphone", muted: this.muted });
           break;
         case "response":
           this.flush();
@@ -185,6 +212,20 @@ export class VoiceClient {
           this.generation = Math.max(this.generation, Number(event.generation));
           this.blocked = true;
           break;
+        case "state": {
+          const generation =
+            event.generation === undefined || event.generation === null
+              ? this.generation
+              : Number(event.generation);
+          if (!Number.isFinite(generation) || generation < this.generation)
+            return;
+          const next = parseInputState(event.state);
+          if (!next) return;
+          this.inputState = next;
+          if (this.speaking) return;
+          this.onEvent({ type: "state", state: next });
+          return;
+        }
         case "audio":
           if (Number(event.generation) === this.generation && !this.blocked)
             this.play(
@@ -215,7 +256,7 @@ export class VoiceClient {
                 generation,
                 turn_id: event.turn_id,
               });
-              this.onEvent({ type: "state", state: "listening" });
+              this.onEvent({ type: "state", state: this.inputState });
             });
           }
           return;
@@ -367,6 +408,7 @@ export class VoiceClient {
     this.phraseEnds.clear();
     this.nextAudio = this.context?.currentTime || 0;
     this.speaking = false;
+    this.inputState = "listening";
   }
   dispose() {
     this.closed = true;

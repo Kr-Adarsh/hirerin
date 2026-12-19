@@ -150,7 +150,9 @@ class Store:
             (attempt_id, owner),
         )
 
-    async def commit_answer(self, attempt_id, owner, request_id, text, elapsed_ms, metadata):
+    async def commit_answer(
+        self, attempt_id, owner, request_id, text, elapsed_ms, metadata, *, preserve_partial=False
+    ):
         async with self.pool.connection() as conn, conn.transaction():
             attempt = await (
                 await conn.execute("SELECT * FROM attempts WHERE id=%s FOR UPDATE", (attempt_id,))
@@ -160,7 +162,10 @@ class Store:
                 or attempt["owner_id"] != owner
                 or attempt["lease_until"] <= now()
                 or attempt["status"] != "active"
-                or attempt["deadline"] <= now()
+                or (
+                    attempt["deadline"] <= now()
+                    and not (preserve_partial and metadata.get("continuation_incomplete"))
+                )
             ):
                 raise Conflict("The active interview connection has expired.")
             previous = await (
@@ -170,6 +175,11 @@ class Store:
             ).fetchone()
             if previous:
                 return previous, False
+            # Finalization saves only confirmed pre-deadline speech, never new input.
+            if preserve_partial:
+                elapsed_ms = min(
+                    elapsed_ms, int((attempt["deadline"] - attempt["started_at"]).total_seconds() * 1000)
+                )
             turn_id = identifier()
             turn = await (
                 await conn.execute(

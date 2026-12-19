@@ -16,6 +16,8 @@ ORIGIN = os.getenv("WORKSPACE_ORIGIN", "http://localhost:3000")
 def main():
     consented = False
     commands = []
+    mic_events = []
+    connections = 0
     deadline = (datetime.now(UTC) + timedelta(minutes=5)).isoformat()
     output = Path("tests/artifacts/redesign")
     output.mkdir(parents=True, exist_ok=True)
@@ -57,12 +59,16 @@ def main():
             )
 
         def socket(ws):
+            nonlocal connections
+            connections += 1
+            connection = connections
             generation = 1
+            mute_count = 0
 
-            def question():
+            def question(pcm_bytes=4800, post_state=None, stale_state=None):
                 nonlocal generation
                 generation += 1
-                for event in [
+                events = [
                     {"type": "response", "generation": generation},
                     {
                         "type": "phrase",
@@ -76,7 +82,7 @@ def main():
                         "generation": generation,
                         "phrase_id": "fixture",
                         "sample_rate": 24000,
-                        "pcm": base64.b64encode(bytes(4800)).decode(),
+                        "pcm": base64.b64encode(bytes(pcm_bytes)).decode(),
                     },
                     {"type": "phrase_end", "generation": generation, "phrase_id": "fixture"},
                     {
@@ -85,32 +91,90 @@ def main():
                         "turn_id": "synthetic-turn",
                         "finish": False,
                     },
-                ]:
+                ]
+                if post_state is not None:
+                    events.append({"type": "state", "state": post_state, "generation": generation})
+                if stale_state is not None:
+                    events.append({"type": "state", "state": stale_state, "generation": generation - 1})
+                for event in events:
                     ws.send(json.dumps(event))
 
             def received(raw):
+                nonlocal mute_count, generation
                 if not isinstance(raw, str):
                     return
                 event = json.loads(raw)
                 commands.append(event["type"])
+                if event["type"] == "microphone":
+                    mic_events.append(bool(event["muted"]))
+                    if event["muted"]:
+                        mute_count += 1
+                        if connection == 1 and mute_count == 1:
+                            ws.send(
+                                json.dumps(
+                                    {
+                                        "type": "state",
+                                        "state": "collecting",
+                                        "generation": generation,
+                                    }
+                                )
+                            )
+                        elif connection == 1 and mute_count == 2:
+                            ws.send(
+                                json.dumps(
+                                    {
+                                        "type": "state",
+                                        "state": "listening",
+                                        "generation": generation,
+                                    }
+                                )
+                            )
+                            ws.send(
+                                json.dumps(
+                                    {
+                                        "type": "state",
+                                        "state": "waiting",
+                                        "generation": generation - 1,
+                                    }
+                                )
+                            )
+                        elif connection == 2 and mute_count == 1:
+                            ws.send(
+                                json.dumps(
+                                    {
+                                        "type": "state",
+                                        "state": "waiting",
+                                        "generation": generation,
+                                    }
+                                )
+                            )
+                            generation += 1
+                            ws.send(json.dumps({"type": "clear", "generation": generation}))
                 if event["type"] == "repeat":
-                    question()
+                    if connection == 1:
+                        question(
+                            pcm_bytes=48000,
+                            post_state="waiting",
+                            stale_state="listening",
+                        )
+                    else:
+                        question()
                 if event["type"] == "end":
                     ws.send(json.dumps({"type": "completed"}))
 
             ws.on_message(received)
-            ws.send(
-                json.dumps(
-                    {
-                        "type": "ready",
-                        "generation": 1,
-                        "deadline": deadline,
-                        "server_time": datetime.now(UTC).isoformat(),
-                        "sample_rate": 16000,
-                    }
-                )
-            )
-            question()
+            ready = {
+                "type": "ready",
+                "generation": 1,
+                "deadline": deadline,
+                "server_time": datetime.now(UTC).isoformat(),
+                "sample_rate": 16000,
+            }
+            if connection == 2:
+                ready["state"] = "waiting"
+            ws.send(json.dumps(ready))
+            if connection == 1:
+                question()
 
         page.route("**/api/candidate/**", api)
         page.route_web_socket("**/voice", socket)
@@ -133,12 +197,22 @@ def main():
         expect(
             page.get_by_role("heading", name="How would you test two simultaneous requests?")
         ).to_be_visible()
+        status = page.get_by_role("status")
+        expect(status).to_have_text("Listening to you")
         page.get_by_role("button", name="Mute", exact=True).click()
         expect(page.get_by_role("button", name="Unmute", exact=True)).to_have_attribute(
             "aria-pressed", "true"
         )
+        expect(status).to_have_text("Microphone muted")
+        page.get_by_role("button", name="Unmute", exact=True).click()
+        expect(status).to_have_text("Take your time…")
+        page.get_by_role("button", name="Mute", exact=True).click()
+        expect(status).to_have_text("Microphone muted")
+        page.get_by_role("button", name="Unmute", exact=True).click()
+        expect(status).to_have_text("Listening to you")
         page.get_by_role("button", name="Repeat question").click()
-        page.wait_for_timeout(200)
+        expect(status).to_have_text("Hirerin is speaking")
+        expect(status).to_have_text("Take your time…")
         assert "repeat" in commands
         page.screenshot(path=str(output / "room-desktop.png"), full_page=True)
         page.set_viewport_size({"width": 390, "height": 844})
@@ -148,13 +222,21 @@ def main():
         expect(page.get_by_role("heading", name="Continue your interview?")).to_be_visible()
         equipment()
         page.get_by_role("button", name="Resume interview", exact=True).click()
+        expect(status).to_have_text("Take your time…")
+        page.get_by_role("button", name="Repeat question").click()
         expect(
             page.get_by_role("heading", name="How would you test two simultaneous requests?")
         ).to_be_visible()
+        expect(status).to_have_text("Listening to you")
+        page.get_by_role("button", name="Mute", exact=True).click()
+        expect(status).to_have_text("Microphone muted")
+        page.get_by_role("button", name="Unmute", exact=True).click()
+        expect(status).to_have_text("Listening to you")
         page.get_by_role("button", name="End interview", exact=True).click()
         page.get_by_role("button", name="Finish & save").click()
         expect(page.get_by_role("heading", name="Your interview has been saved.")).to_be_visible()
         assert "end" in commands
+        assert mic_events == [False, True, False, True, False, False, True, False], mic_events
         page.screenshot(path=str(output / "receipt-mobile.png"), full_page=True)
         assert not errors, errors
         browser.close()

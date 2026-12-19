@@ -255,12 +255,22 @@
   font-size: 14px;
   font-weight: 600;
   margin-bottom: 18px;
+  transition:
+    background-color 0.25s ease,
+    color 0.25s ease;
+}
+.status.waiting {
+  background: var(--sunken);
+  color: var(--ink-2);
 }
 .status > span {
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: currentColor;
+}
+.status.waiting > span {
+  animation: breathe 2.4s ease-in-out infinite;
 }
 .current h2 {
   font: 500 40px/1.25 var(--font-display);
@@ -275,6 +285,10 @@
   max-width: 100%;
   overflow: hidden;
   margin: 12px 0;
+  transition: opacity 0.25s ease;
+}
+.resting {
+  opacity: 0.45;
 }
 .wave span {
   width: 3px;
@@ -366,10 +380,22 @@
     transform: scaleY(1);
   }
 }
+@keyframes breathe {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
-  .moving span {
+  .moving span,
+  .status.waiting > span {
     animation: none;
   }
+  .status,
+  .wave,
   .meter span {
     transition: none;
   }

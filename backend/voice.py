@@ -14,6 +14,7 @@ from websockets.exceptions import WebSocketException
 
 from backend.models import identifier
 from backend.providers import ProviderError
+from backend.turn_detection import SmartTurn
 
 
 @lru_cache(maxsize=1)
@@ -225,6 +226,10 @@ class Capture:
         self.feed(None)
         return await self.result
 
+    def partial(self):
+        text = " ".join(row[1] for _, row in sorted(self.finalized.items()) if row[1])
+        return text, {"source": "gnani", "boundary": "isolated_capture", "uncertain": True}
+
     async def close(self):
         if not self.result.done() or self.result.cancelled():
             self.task.cancel()
@@ -234,7 +239,19 @@ class Capture:
 
 
 class SpeechInput:
-    def __init__(self, settings, on_speech, on_result, on_error, metric, vad=None, stt_slots=None):
+    def __init__(
+        self,
+        settings,
+        on_speech,
+        on_result,
+        on_error,
+        metric,
+        vad=None,
+        stt_slots=None,
+        *,
+        endpoint=None,
+        on_state=None,
+    ):
         self.settings = settings
         self.on_speech, self.on_result, self.on_error, self.metric = on_speech, on_result, on_error, metric
         self.vad = vad or VAD()
@@ -244,20 +261,88 @@ class SpeechInput:
         self.capture = None
         self.voiced = self.silence = self.duration = 0
         self.finalizers = set()
+        self.finishing = {}
         self.closed = False
         self.result_lock = asyncio.Lock()
         self.segments = []
         self.pending_id = None
         self.starting = False
+        self.endpoint = endpoint or (
+            SmartTurn(settings) if getattr(settings, "smart_turn_enabled", False) else None
+        )
+        self.on_state = on_state
+        self.input_state = "listening"
+        self.history = deque(maxlen=250)
+        self.decision = None
+        self.version = 0
+        self.assessed_version = -1
+        self.endpoint_failed = False
+        self.holding = False
+        self.waiting = False
+        self.in_speech = False
 
     @property
     def busy(self):
         current = asyncio.current_task()
         return (
             self.starting
+            or self.holding
             or self.capture is not None
             or any(task is not current and not task.done() for task in self.finalizers)
         )
+
+    async def state(self, state):
+        if self.input_state != state:
+            self.input_state = state
+            if self.on_state:
+                await self.on_state(state)
+
+    def end_capture(self):
+        capture, self.capture = self.capture, None
+        self.voiced = 0
+        task = asyncio.create_task(self._finish(capture))
+        self.finalizers.add(task)
+        self.finishing[task] = [capture, False]
+        task.add_done_callback(self.finalizers.discard)
+        task.add_done_callback(lambda done: self.finishing.pop(done, None))
+
+    async def decide(self, capture, version, pcm):
+        result = await self.endpoint.assess(pcm)
+        if self.closed or self.capture is not capture or version != self.version:
+            return
+        await self.metric("smart_turn_ms", result.elapsed_ms)
+        if result.probability is not None:
+            await self.metric("smart_turn_probability", result.probability)
+        if self.closed or self.capture is not capture or version != self.version:
+            return
+        if result.action == "WAIT":
+            self.holding = self.waiting = True
+            await self.metric("smart_turn_wait", 1)
+            await self.state("collecting")
+        elif result.action == "COMPLETE":
+            self.holding = self.waiting = False
+            await self.metric("turn_detection_ms", self.silence * 1000)
+            self.end_capture()
+            await self.state("thinking")
+        else:
+            self.endpoint_failed = True
+            await self.metric("smart_turn_fallback", 1)
+
+    async def hold(self):
+        self.holding = self.waiting = True
+        if self.decision and not self.decision.done():
+            self.decision.cancel()
+            await asyncio.gather(self.decision, return_exceptions=True)
+        if self.capture:
+            self.end_capture()
+
+    async def flush_waiting(self):
+        await self.hold()
+        await asyncio.shield(asyncio.gather(*list(self.finalizers)))
+        async with self.result_lock:
+            if self.segments:
+                await self._result(unfinished=True)
+        self.holding = self.waiting = False
 
     async def feed(self, pcm):
         if not pcm or len(pcm) % 2 or len(pcm) > 6400:
@@ -267,6 +352,14 @@ class SpeechInput:
             frame = bytes(self.pending[:1024])
             del self.pending[:1024]
             speech = await asyncio.to_thread(self.vad.probability, frame)
+            if self.closed:
+                return
+            self.history.append(frame)
+            if speech >= 0.7 and self.silence:
+                self.version += 1
+                self.endpoint_failed = False
+                if self.decision and not self.decision.done():
+                    self.decision.cancel()
             self.voiced = self.voiced + 0.032 if speech >= 0.7 else 0
             if self.capture is None:
                 self.preroll.append(frame)
@@ -276,24 +369,53 @@ class SpeechInput:
                     self.starting = True
                     try:
                         await self.on_speech()
+                        if self.closed:
+                            return
+                        self.holding = self.waiting = False
+                        self.in_speech = True
+                        self.version += 1
+                        self.endpoint_failed = False
                         self.capture = Capture(self.settings.gnani_key, self.metric, self.stt_slots)
                         for old in self.preroll:
                             self.capture.feed(old)
                         self.preroll.clear()
                         self.silence, self.duration = 0, 0.128
+                        await self.state("listening")
                     finally:
                         self.starting = False
             else:
                 self.capture.feed(frame)
                 self.duration += 0.032
+                if speech >= 0.7 and self.voiced >= 0.128 and not self.in_speech:
+                    self.in_speech = True
+                    self.holding = self.waiting = False
+                    await self.on_speech()
+                    if self.closed:
+                        return
+                    await self.state("listening")
                 self.silence = self.silence + 0.032 if speech < 0.7 else 0
-                if self.silence >= 1.1 or self.duration >= 90:
+                smart = self.endpoint and self.endpoint.available and not self.endpoint_failed
+                threshold = (
+                    self.settings.turn_silence_seconds
+                    if smart
+                    else getattr(self.settings, "vad_silence_seconds", 1.1)
+                )
+                if self.duration >= 90:
+                    self.holding = self.waiting = bool(smart)
+                    self.end_capture()
+                    await self.state("collecting" if self.holding else "thinking")
+                elif self.silence >= threshold and smart:
+                    self.in_speech = False
+                    if self.assessed_version != self.version and (not self.decision or self.decision.done()):
+                        self.assessed_version = self.version
+                        self.decision = asyncio.create_task(
+                            self.decide(self.capture, self.version, b"".join(self.history))
+                        )
+                elif self.silence >= threshold:
                     await self.metric("turn_detection_ms", self.silence * 1000)
-                    capture, self.capture = self.capture, None
-                    self.voiced = 0
-                    task = asyncio.create_task(self._finish(capture))
-                    self.finalizers.add(task)
-                    task.add_done_callback(self.finalizers.discard)
+                    self.holding = self.waiting = False
+                    self.end_capture()
+                    await self.state("thinking")
 
     async def _finish(self, capture):
         # Arrival ordering is not conversation ordering: finalizers commit serially.
@@ -309,6 +431,8 @@ class SpeechInput:
                     if not self.segments:
                         self.pending_id = identifier()
                     self.segments.append((text, metadata))
+                    if record := self.finishing.get(asyncio.current_task()):
+                        record[1] = True
                     # A previous endpoint can finish after speech has resumed.
                     # Wait for that continuation instead of answering the stale prefix.
                     if not self.busy:
@@ -321,7 +445,7 @@ class SpeechInput:
             finally:
                 await capture.close()
 
-    async def _result(self, incomplete=False):
+    async def _result(self, incomplete=False, unfinished=False):
         segments = self.segments
         metadata = dict(segments[0][1])
         metadata["input_request_id"] = self.pending_id
@@ -331,37 +455,90 @@ class SpeechInput:
         if incomplete:
             metadata["continuation_incomplete"] = True
             metadata["uncertain"] = True
+        if unfinished:
+            metadata["unfinished"] = True
+            metadata["silence_no_response"] = True
+
+        async def publish():
+            try:
+                await self.on_result(" ".join(text for text, _ in segments), metadata)
+            except ProviderError as exc:
+                self.segments, self.pending_id = [], None
+                if not self.closed:
+                    await self.on_error(exc)
+            else:
+                self.segments, self.pending_id = [], None
+                if not self.capture:
+                    self.history.clear()
+
+        # A commit may succeed just before a barge-in cancels the silence task.
+        # Finish reconciling its stable ID before another capture can publish.
+        if not unfinished:
+            await publish()
+            return
+        task = asyncio.create_task(publish())
         try:
-            await self.on_result(" ".join(text for text, _ in segments), metadata)
-        except ProviderError as exc:
-            self.segments, self.pending_id = [], None
-            if not self.closed:
-                await self.on_error(exc)
-        else:
-            self.segments, self.pending_id = [], None
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            try:
+                await asyncio.wait_for(task, 1)
+            except TimeoutError:
+                pass
+            raise
 
     async def close(self):
+        if self.closed:
+            return
         self.closed = True
-        if self.capture:
-            await self.capture.close()
+        if self.decision:
+            self.decision.cancel()
+            await asyncio.gather(self.decision, return_exceptions=True)
+        capture, self.capture = self.capture, None
+        if capture:
+            await capture.close()
+        records = list(self.finishing.values())
         for task in self.finalizers:
             task.cancel()
         await asyncio.gather(*self.finalizers, return_exceptions=True)
         async with self.result_lock:
+            pending = [c for c, appended in records if not appended]
+            if capture:
+                pending.append(capture)
+            for pending_capture in pending:
+                if not hasattr(pending_capture, "partial"):
+                    continue
+                text, metadata = pending_capture.partial()
+                if text:
+                    if not self.segments:
+                        self.pending_id = identifier()
+                    if (
+                        sum(len(t) + 1 for t, _ in self.segments) + len(text)
+                        <= self.settings.max_answer_chars
+                    ):
+                        self.segments.append((text, metadata))
+                    else:
+                        await self.metric("partial_answer_overflow", 1)
             if self.segments:
                 await self._result(incomplete=True)
-        self.capture = None
 
     async def finish_pending(self):
+        unfinished = self.waiting
+        self.holding = True
+        if self.decision:
+            self.decision.cancel()
+            await asyncio.gather(self.decision, return_exceptions=True)
         if self.capture:
             if self.pending:
                 self.capture.feed(bytes(self.pending).ljust(1024, b"\0"))
                 self.pending.clear()
-            capture, self.capture = self.capture, None
-            task = asyncio.create_task(self._finish(capture))
-            self.finalizers.add(task)
-            task.add_done_callback(self.finalizers.discard)
-        await asyncio.gather(*list(self.finalizers))
+            self.end_capture()
+        await asyncio.shield(asyncio.gather(*list(self.finalizers), return_exceptions=True))
+        if self.closed:
+            return
+        async with self.result_lock:
+            if self.segments:
+                await self._result(unfinished=unfinished)
+        self.holding = self.waiting = False
 
 
 class SpeechOutput:

@@ -103,7 +103,13 @@ export default function Candidate({
       if (event.type === "ready" || event.type === "clock") {
         deadline.current = Date.parse(String(event.deadline));
         offset.current = Date.parse(String(event.server_time)) - Date.now();
-        if (event.type === "ready") setState("listening");
+        if (event.type === "ready")
+          setState(
+            typeof event.state === "string" &&
+              ["collecting", "waiting", "listening"].includes(event.state)
+              ? event.state
+              : "listening",
+          );
       }
       if (event.type === "clear") setState("listening");
       if (event.type === "answer_saved") {
@@ -368,12 +374,17 @@ export default function Candidate({
         {stage === "active" && (
           <>
             <div className={styles.current}>
-              <div className={styles.status} role="status">
+              <div
+                className={`${styles.status} ${!muted && ["collecting", "waiting"].includes(state) ? styles.waiting : ""}`}
+                role="status"
+              >
                 <span />
                 {muted
                   ? "Microphone muted"
                   : {
                       listening: "Listening to you",
+                      collecting: "Take your time…",
+                      waiting: "Take your time…",
                       thinking: "Thinking about your answer",
                       speaking: "Hirerin is speaking",
                       connecting: "Connecting your interview",
@@ -386,7 +397,7 @@ export default function Candidate({
               </div>
             </div>
             <div
-              className={`${styles.wave} ${!muted && ["speaking", "listening"].includes(state) ? styles.moving : ""}`}
+              className={`${styles.wave} ${!muted && ["speaking", "listening"].includes(state) ? styles.moving : ""} ${!muted && ["collecting", "waiting"].includes(state) ? styles.resting : ""}`}
               aria-hidden
             >
               {Array.from({ length: 48 }, (_, i) => (
@@ -418,7 +429,7 @@ export default function Candidate({
                 onClick={() => {
                   const next = !muted;
                   setMuted(next);
-                  if (voice.current) voice.current.muted = next;
+                  voice.current?.setMuted(next);
                 }}
               >
                 <span aria-hidden>

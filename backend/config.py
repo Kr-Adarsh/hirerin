@@ -44,6 +44,27 @@ class Settings:
     lease_seconds: int = 30
     model_timeout: float = 15
     max_answer_chars: int = 16000
+    smart_turn_enabled: bool = field(
+        default_factory=lambda: os.getenv("SMART_TURN_ENABLED", "true").lower() == "true"
+    )
+    smart_turn_model_path: Path = field(
+        default_factory=lambda: Path(
+            os.getenv("SMART_TURN_MODEL_PATH", str(ROOT / "backend/assets/smart-turn-v3.2-cpu.onnx"))
+        )
+    )
+    smart_turn_threshold: float = field(
+        default_factory=lambda: float(os.getenv("SMART_TURN_THRESHOLD", "0.5"))
+    )
+    smart_turn_timeout: float = field(default_factory=lambda: float(os.getenv("SMART_TURN_TIMEOUT", "0.5")))
+    turn_silence_seconds: float = field(
+        default_factory=lambda: float(os.getenv("TURN_SILENCE_SECONDS", "0.64"))
+    )
+    vad_silence_seconds: float = field(default_factory=lambda: float(os.getenv("VAD_SILENCE_SECONDS", "1.1")))
+    thinking_seconds: float = field(default_factory=lambda: float(os.getenv("THINKING_SECONDS", "10")))
+    silence_grace_seconds: float = field(
+        default_factory=lambda: float(os.getenv("SILENCE_GRACE_SECONDS", "9"))
+    )
+    audio_stale_seconds: float = field(default_factory=lambda: float(os.getenv("AUDIO_STALE_SECONDS", "2")))
 
     def validate(self):
         if not self.database_url or len(self.jwt_secret) < 32:
@@ -54,3 +75,13 @@ class Settings:
             raise RuntimeError("HTTPS requires secure cookies.")
         if min(self.provider_inflight, self.active_interviews, self.stt_streams, self.tts_streams) < 1:
             raise RuntimeError("Capacity limits must be positive.")
+        if not 0 < self.smart_turn_threshold < 1 or not 0 < self.smart_turn_timeout <= 2:
+            raise RuntimeError("Smart Turn threshold and inference timeout are out of range.")
+        if not 0.2 <= self.turn_silence_seconds <= self.vad_silence_seconds <= 3:
+            raise RuntimeError(
+                "Turn silence must be between 0.2 seconds and the VAD fallback (at most 3 seconds)."
+            )
+        if not 1 <= self.thinking_seconds <= 120 or not 1 <= self.silence_grace_seconds <= 60:
+            raise RuntimeError("Thinking and silence grace periods are out of range.")
+        if not 0.5 <= self.audio_stale_seconds <= 5:
+            raise RuntimeError("Audio health timeout must be between 0.5 and 5 seconds.")

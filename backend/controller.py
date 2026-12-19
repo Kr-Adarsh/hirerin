@@ -20,6 +20,8 @@ class InterviewState(TypedDict):
     required_question_id: str | None
     permitted_actions: list[str]
     probe_budget_remaining: int
+    unanswered_required_ids: list[str]
+    silence_event: str | None
 
 
 def boundaries(state):
@@ -80,6 +82,9 @@ action is one of the permitted actions. objective_id must be a supplied competen
 covered_question_ids may mark only non-verbatim required topics actually covered by the candidate.
 Then a newline and ONLY the short spoken question, or a concise closing sentence for finish.
 For wait, say only a short acknowledgment. No markdown. Don't expose the JSON header in speech.
+For an explicit request for thinking time, choose wait. You may add wait_seconds to the header for the requested
+duration in seconds; otherwise omit it. The controller caps this at the original interview deadline.
+Thinking requests, repeats and clarification are not technical answers or reasons to mark topics covered.
 Choose finish when further probing adds little and required items are addressed; time is a cap, not a target.
 """
 
@@ -94,7 +99,8 @@ def question_progress(plan, turns):
         answers = []
         for following in turns[index + 1 :]:
             if following["speaker"] == "interviewer" and following["heard_text"]:
-                break
+                if following.get("metadata", {}).get("action") not in {"wait", "clarify", "repeat"}:
+                    break
             if following["speaker"] == "candidate" and following["text"]:
                 answers.append(following)
         metadata = turn.get("metadata", {})
@@ -104,7 +110,13 @@ def question_progress(plan, turns):
         if (
             metadata.get("action") in {"ask", "probe", "move_on"}
             and turn.get("delivery") == "delivered"
-            and any(not a.get("metadata", {}).get("uncertain", False) for a in answers)
+            and any(
+                not a.get("metadata", {}).get("uncertain", False)
+                and not a.get("metadata", {}).get("unfinished", False)
+                and a.get("metadata", {}).get("conversation_kind")
+                not in {"thinking", "repeat", "clarification"}
+                for a in answers
+            )
             and identity not in seen
         ):
             if metadata["action"] == "probe" and objective in probes:
@@ -142,6 +154,8 @@ def live_context(attempt, turns, state, analysis=None):
                     "speaker": turn["speaker"],
                     "text": text,
                     "uncertain": turn.get("metadata", {}).get("uncertain", False),
+                    "conversation_kind": turn.get("metadata", {}).get("conversation_kind"),
+                    "unfinished": turn.get("metadata", {}).get("unfinished", False),
                 }
             )
     recent = history[-8:]
@@ -171,6 +185,12 @@ def live_context(attempt, turns, state, analysis=None):
     if analysis:
         context["advisory_analysis"] = analysis
     policy = LIVE_POLICY
+    if state.get("silence_event") == "no_response_after_checkin":
+        policy += """\nA connected, unmuted candidate did not continue after a thinking window and one gentle check-in.
+Any unfinished transcript is partial evidence, not a completed or incorrect answer. Do not invent a candidate pass.
+Move gracefully to a different aspect using ask or move_on without repeating the unanswered question or criticizing silence.
+Do not probe a missing answer. Finish neutrally only if no worthwhile area or time remains.
+"""
     if state.get("probe_budget_remaining") == 0 and probe_run["count"]:
         policy += """\nThe current run of technical probes has reached the configured depth.
 This is a transition point, NOT a reason to finish: identifying one weakness is not the goal of the interview.
@@ -180,7 +200,12 @@ keep the same objective_id when appropriate. Do not close merely because this li
 Finish only if the candidate requests an end or passes the remaining areas, or the relevant aspects have already been explored.
 A request to think, repeat or clarify takes priority: do not advance while the candidate's answer is unfinished.
 """
-    if history and history[-1]["speaker"] == "candidate" and history[-1]["uncertain"]:
+    if (
+        history
+        and history[-1]["speaker"] == "candidate"
+        and history[-1]["uncertain"]
+        and state.get("silence_event") != "no_response_after_checkin"
+    ):
         policy += """\nThe latest candidate transcript is flagged UNCONFIRMED by the recognition layer.
 Your next turn must clarify their wording: ask them to restate or explain what they said.
 Do not infer or name the technical term you think they meant. Do not test a guessed mechanism yet.
@@ -224,6 +249,8 @@ async def action_stream(models, messages, state, plan, *, provider="groq", on_to
                     q.id for q in plan.questions
                 }:
                     raise ProviderError("unknown_question")
+                if action.action in {"wait", "repeat", "clarify"}:
+                    action.covered_question_ids = []
                 natural_topics = {q.id for q in plan.questions if not q.verbatim}
                 newly_covered = set(action.covered_question_ids) - set(state["covered_questions"])
                 if not newly_covered.issubset(natural_topics):
@@ -232,6 +259,7 @@ async def action_stream(models, messages, state, plan, *, provider="groq", on_to
                     {q.id for q in plan.questions}
                     - set(state["covered_questions"])
                     - set(action.covered_question_ids)
+                    - set(state.get("unanswered_required_ids", []))
                 )
                 if action.action == "finish" and missing and state["remaining_seconds"] > 0:
                     raise ProviderError("required_items_unaddressed")
