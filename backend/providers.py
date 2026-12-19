@@ -191,11 +191,14 @@ class Models:
         if response.status_code >= 400:
             raise ProviderError("provider_http_" + str(response.status_code))
 
-    async def _settle(self, reservation, usage):
+    async def _settle(self, reservation, usage, minimum=0):
         total = usage.get("total_tokens", usage.get("totalTokenCount"))
         if type(total) is int and total >= 0:
+            # Interim totals must not release capacity another interview could use.
+            assignment = "GREATEST(tokens,%s)" if minimum else "%s"
             await self.store.execute(
-                "UPDATE quota_reservations SET tokens=%s WHERE id=%s", (total, reservation)
+                f"UPDATE quota_reservations SET tokens={assignment} WHERE id=%s",
+                (max(minimum, total), reservation),
             )
 
     async def stream(self, messages, provider="groq", metric=None):
@@ -242,9 +245,12 @@ class Models:
                             break
                         event = parse_json(data)
                         if provider == "groq":
-                            if event.get("usage"):
-                                await self._settle(reservation, event["usage"])
                             choices = event.get("choices", [])
+                            if event.get("usage"):
+                                final = not choices or all(c.get("finish_reason") == "stop" for c in choices)
+                                await self._settle(
+                                    reservation, event["usage"], minimum=0 if final else estimated
+                                )
                             if choices:
                                 delta = choices[0].get("delta", {}).get("content")
                                 if delta:
@@ -259,7 +265,13 @@ class Models:
                                     raise ProviderError("incomplete_generation")
                         else:
                             if event.get("usageMetadata"):
-                                await self._settle(reservation, event["usageMetadata"])
+                                candidates = event.get("candidates", [])
+                                final = bool(candidates) and all(
+                                    c.get("finishReason") == "STOP" for c in candidates
+                                )
+                                await self._settle(
+                                    reservation, event["usageMetadata"], minimum=0 if final else estimated
+                                )
                             for candidate in event.get("candidates", []):
                                 for part in candidate.get("content", {}).get("parts", []):
                                     if part.get("text") and not part.get("thought"):

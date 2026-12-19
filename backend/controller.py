@@ -70,6 +70,10 @@ For every new candidate input, first decide whether their conversational thought
 Choose listen for a genuinely unfinished thought. Output only its JSON header; remain SILENT, without acknowledgment or a question.
 A confirmed transcript supplied after an acoustic WAIT may already be a complete answer; respond normally when it is.
 Do not wait for a correct or exhaustive solution. No inference about intent from punctuation alone.
+A self-contained proposal can finish an answer even when it repeats an inadequate approach or omits essential safeguards.
+Hesitation, self-correction and commentary about the conversation do not by themselves mean the candidate needs to continue.
+Use listen only when a continuation is needed to understand the thought they are expressing, not to obtain a better answer.
+Judge the entire latest turn: a completed earlier statement does not finish a newly started explanation or correction.
 Allow thinking pauses. If the candidate explicitly asks for time, use wait. Honour a pass. Clarify uncertain transcription before judging it.
 First distinguish a substantive answer from a social comment, audio problem, repeat request, thinking pause or pass.
 For a request to hear the previous turn again, choose repeat; the controller replays its saved text. Do not ask a new probe.

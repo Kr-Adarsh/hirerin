@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from backend.providers import ProviderError
 from backend.turn_detection import Endpoint
 from backend.voice import SpeechInput
 
@@ -74,6 +75,27 @@ async def settle(instance):
     if instance.decision:
         await asyncio.wait_for(instance.decision, 1)
     await asyncio.wait_for(asyncio.gather(*list(instance.finalizers)), 1)
+
+
+async def test_recognition_failure_preserves_available_partial_before_reporting_error(monkeypatch):
+    instance, captures, answers, _, errors, _, _ = input_fixture(monkeypatch, ["COMPLETE"])
+    try:
+        await feed(instance, 4, True)
+
+        async def failure():
+            raise ProviderError("stt_failed")
+
+        captures[0].finish = failure
+        captures[0].partial = lambda: ("A provisional account", {"source": "fixture", "uncertain": True})
+        await feed(instance, 21)
+        await settle(instance)
+        assert len(answers) == 1 and answers[0][0] == "A provisional account"
+        assert answers[0][1]["uncertain"] and answers[0][1]["continuation_incomplete"]
+        assert [e.code for e in errors] == ["stt_failed"]
+        await instance.close()
+        assert len(answers) == 1
+    finally:
+        await instance.close()
 
 
 @pytest.mark.parametrize("pause", [0.8, 1.2, 1.7])

@@ -1,4 +1,5 @@
 import json
+from contextlib import aclosing
 from dataclasses import replace
 
 import httpx
@@ -7,6 +8,83 @@ from conftest import query
 
 from backend.models import EvidenceAudit
 from backend.providers import Models, ProviderError
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_partial_stream_usage_keeps_shared_capacity_reserved_until_completion(client, monkeypatch, cancel):
+    class Content(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for event in [
+                {
+                    "candidates": [{"content": {"parts": [{"text": "First"}]}}],
+                    "usageMetadata": {"totalTokenCount": 8},
+                },
+                {"candidates": [{"finishReason": "STOP"}], "usageMetadata": {"totalTokenCount": 12}},
+            ]:
+                yield ("data: " + json.dumps(event) + "\n\n").encode()
+
+    model = adapter(client, monkeypatch, lambda request: httpx.Response(200, stream=Content()))
+    messages = [{"role": "user", "content": "Fixture"}]
+    estimate = max(1, len(json.dumps(messages)) // 3) + 384
+
+    async def run():
+        try:
+            async with aclosing(model.stream(messages, provider="gemini")) as stream:
+                assert await anext(stream) == "First"
+                row = await client.app.state.store.one(
+                    "SELECT tokens FROM quota_reservations WHERE pool='gemini:shared'"
+                )
+                assert row["tokens"] == estimate
+                pool = model.pools["gemini:shared"]
+                wait, reservation = await model._reserve(pool, pool.tpm - estimate + 1, reserve=False)
+                assert wait > 0 and reservation is None
+                if not cancel:
+                    assert [chunk async for chunk in stream] == []
+            row = await client.app.state.store.one(
+                "SELECT tokens FROM quota_reservations WHERE pool='gemini:shared'"
+            )
+            assert row["tokens"] == (estimate if cancel else 12)
+            assert model.pools["gemini:shared"].inflight == 0
+        finally:
+            await model.close()
+
+    client.portal.call(run)
+
+
+@pytest.mark.parametrize("terminal_usage", [False, True])
+def test_only_confirmed_terminal_usage_releases_unused_reservation(client, monkeypatch, terminal_usage):
+    events = [
+        {
+            "candidates": [
+                {
+                    "content": {"parts": [{"text": "First"}]},
+                    **({"finishReason": "STOP"} if terminal_usage else {}),
+                }
+            ],
+            "usageMetadata": {"totalTokenCount": 8},
+        },
+        {"candidates": [{"finishReason": "STOP"}]},
+    ]
+    content = "".join("data: " + json.dumps(event) + "\n\n" for event in events)
+    model = adapter(client, monkeypatch, lambda request: httpx.Response(200, text=content))
+    messages = [{"role": "user", "content": "Fixture"}]
+    estimate = max(1, len(json.dumps(messages)) // 3) + 384
+
+    async def run():
+        try:
+            async with aclosing(model.stream(messages, provider="gemini")) as stream:
+                assert await anext(stream) == "First"
+                if not terminal_usage:
+                    assert [chunk async for chunk in stream] == []
+            row = await client.app.state.store.one(
+                "SELECT tokens FROM quota_reservations WHERE pool='gemini:shared'"
+            )
+            assert row["tokens"] == (8 if terminal_usage else estimate)
+            assert model.pools["gemini:shared"].inflight == 0
+        finally:
+            await model.close()
+
+    client.portal.call(run)
 
 
 def adapter(client, monkeypatch, handler):

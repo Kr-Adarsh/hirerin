@@ -469,6 +469,20 @@ class SpeechInput:
                         await self._result()
             except ProviderError as exc:
                 if not self.closed:
+                    if hasattr(capture, "partial"):
+                        text, metadata = capture.partial()
+                        if text:
+                            if (
+                                sum(len(t) + 1 for t, _ in self.segments) + len(text)
+                                <= self.settings.max_answer_chars
+                            ):
+                                if not self.segments:
+                                    self.pending_id = identifier()
+                                self.segments.append((text, metadata))
+                                if record := self.finishing.get(asyncio.current_task()):
+                                    record[1] = True
+                            else:
+                                await self.metric("partial_answer_overflow", 1)
                     if self.segments:
                         await self._result(incomplete=True)
                     await self.on_error(exc)

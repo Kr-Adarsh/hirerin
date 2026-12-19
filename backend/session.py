@@ -117,6 +117,8 @@ class VoiceSession:
         await self.interrupt()
         await self.send({"type": "error", "code": exc.code, "message": str(exc), "retryable": True})
         await self.metric("provider_error", 1)
+        await self.metric("provider_error:" + exc.code, 1)
+        log.warning("voice_provider_error code=%s", exc.code)
         await self.send({"type": "state", "state": "listening"})
 
     async def input_state(self, state, arm=True):
@@ -292,7 +294,7 @@ class VoiceSession:
             self.last_answer_mono = time.monotonic()
         if not created:
             return
-        if not self.ending and not self.silence_advancing:
+        if not self.ending and not self.silence_advancing and not metadata.get("continuation_incomplete"):
             await self.launch_response()
 
     async def mark_addressed(self, attempt, question_id, turn):

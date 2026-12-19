@@ -239,7 +239,9 @@ async def test_gemini_spans_ignore_thought_and_metadata_and_emit_once(monkeypatc
     assert timeline.index("first_content") < timeline.index("metric:gemini_first_content_ms")
     assert timeline.index("metric:gemini_first_content_ms") < timeline.index("second_content")
     assert stream.closed
-    assert store.settled[0][0] == 5
+    # The early usage event is not a terminal total; it cannot free shared capacity.
+    assert len(store.settled) == 1
+    assert store.settled[0][0] == store.reservations[0][2]
 
 
 async def test_http_error_records_slot_and_headers_without_first_content(monkeypatch):

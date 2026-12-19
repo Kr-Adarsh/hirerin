@@ -289,14 +289,17 @@ def test_semantically_partial_answer_after_checkin_is_preserved_without_no_respo
         )
 
 
-def test_recognition_failure_does_not_become_candidate_silence(client, monkeypatch):
-    harness = Harness(client, monkeypatch, [0.42], [ProviderError("empty_transcript")], [])
+@pytest.mark.parametrize("partial", ["", "A provisional account before the recognition failure."])
+def test_recognition_failure_does_not_become_candidate_silence(client, monkeypatch, partial):
+    code = "stt_failed" if partial else "empty_transcript"
+    harness = Harness(client, monkeypatch, [0.42], [ProviderError(code)], [])
     _, share = published(client)
     attempt = consent(client, share)
     with socket(client, share) as ws:
         heard(ws)
         session = listening(client, attempt["id"])
         harness.feed(session, 4, True)
+        harness.captures[0].partial = lambda: (partial, {"source": "fixture", "uncertain": True})
         harness.feed(session, 60)
 
         async def blocked():
@@ -304,9 +307,20 @@ def test_recognition_failure_does_not_become_candidate_silence(client, monkeypat
 
         client.portal.call(blocked)
         tick(client, session, 60)
-        assert not harness.calls and not query(
-            client, "SELECT id FROM turns WHERE attempt_id=%s AND speaker='candidate'", (attempt["id"],)
+        candidates = query(
+            client, "SELECT * FROM turns WHERE attempt_id=%s AND speaker='candidate'", (attempt["id"],)
         )
+        assert not harness.calls and len(candidates) == bool(partial)
+        if partial:
+            assert candidates[0]["text"] == partial and candidates[0]["metadata"]["uncertain"]
+            assert candidates[0]["metadata"]["continuation_incomplete"]
+            assert not candidates[0]["metadata"].get("silence_no_response")
+        recorded = [name for name, _, _ in session.pending_metrics]
+        recorded += [
+            r["name"]
+            for r in query(client, "SELECT name FROM diagnostics WHERE attempt_id=%s", (attempt["id"],))
+        ]
+        assert "provider_error:" + code in recorded
 
 
 def test_model_failure_retains_input_and_does_not_automatically_reconsider_it(client, monkeypatch):
