@@ -1,6 +1,8 @@
 import json
 
-from backend.evaluation import evaluate
+import pytest
+
+from backend.evaluation import evaluate, validate_evidence
 from backend.models import Evaluation, EvidenceAudit
 from backend.seed import example_plan
 
@@ -85,3 +87,33 @@ async def test_missing_qualifications_survive_an_insufficient_report():
     assert result.qualifications[0].requirement == "Required professional certification"
     assert result.qualifications[0].status == "uncertain"
     assert all(a.rating == "insufficient_evidence" for a in result.assessments)
+
+
+@pytest.mark.parametrize(
+    "rating,kind,valid",
+    [("below", "conflicting", True), ("meets", "conflicting", False), ("exceeds", "conflicting", False)],
+)
+def test_evidence_direction_allows_errors_to_justify_a_below_rating(rating, kind, valid):
+    report = Evaluation(
+        summary="The proposed read check leaves a race unresolved.",
+        assessments=[
+            {
+                "competency_id": "reliable-writes",
+                "rating": rating,
+                "coverage": "covered",
+                "summary": "A read before writing does not exclude concurrent requests.",
+                "evidence": [
+                    {
+                        "turn_id": "answer",
+                        "quote": "I would check first.",
+                        "supports": "The mechanism leaves concurrent writes unprotected.",
+                        "kind": kind,
+                    }
+                ],
+            }
+        ],
+    )
+    turns = [{"id": "answer", "speaker": "candidate", "text": "I would check first.", "metadata": {}}]
+    assert (not validate_evidence(report, example_plan(), turns)) is valid
+    report.assessments[0].evidence = []
+    assert validate_evidence(report, example_plan(), turns)

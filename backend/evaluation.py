@@ -59,10 +59,12 @@ def validate_evidence(report, plan, turns):
                 errors.append(f"Invalid candidate evidence in {assessment.competency_id}.")
             elif turn["metadata"].get("uncertain"):
                 errors.append(f"Unconfirmed transcription cannot support {assessment.competency_id}.")
-        if assessment.rating != "insufficient_evidence" and not any(
+        if assessment.rating in ("meets", "exceeds") and not any(
             e.kind == "supporting" for e in assessment.evidence
         ):
             errors.append(f"No supporting candidate evidence for {assessment.competency_id}.")
+        if assessment.rating == "below" and not assessment.evidence:
+            errors.append(f"No candidate evidence for the below rating in {assessment.competency_id}.")
         if assessment.coverage == "untested" and assessment.rating != "insufficient_evidence":
             errors.append(f"Untested {assessment.competency_id} must use insufficient_evidence.")
     if sorted(q.requirement for q in report.qualifications) != sorted(plan.qualifications):
