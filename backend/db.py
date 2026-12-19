@@ -37,7 +37,8 @@ class Store:
         await self.pool.open(wait=True, timeout=10)
         async with self.pool.connection() as conn, conn.transaction():
             await conn.execute("SELECT pg_advisory_xact_lock(640221)")
-            await conn.execute((Path(__file__).parent / "migrations/001_initial.sql").read_text())
+            for migration in sorted((Path(__file__).parent / "migrations").glob("*.sql")):
+                await conn.execute(migration.read_text())
 
     async def one(self, sql, params=()):
         async with self.pool.connection() as conn:

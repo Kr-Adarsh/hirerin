@@ -15,7 +15,7 @@ export default function InterviewPage({
   const [row, setRow] = useState<Interview | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [warning, setWarning] = useState(false);
+  const [form, setForm] = useState<Plan | null>(null);
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
   const load = useCallback(
@@ -27,31 +27,33 @@ export default function InterviewPage({
   );
   useEffect(() => {
     load();
-    const timer = setInterval(load, 10000);
-    return () => clearInterval(timer);
   }, [load]);
-  async function publish(ack = false) {
+  async function publish() {
     setBusy(true);
     setError("");
     try {
       const result = await api<{ url: string; version: number }>(
         `/interviews/${id}/publish`,
         "POST",
-        { acknowledge_time_warning: ack },
+        { revision: row?.draft_revision ?? 0 },
       );
       setNotice(
         `Version ${result.version} is published. Your candidate link is ready.`,
       );
-      setWarning(false);
+      setDirty(false);
       await load();
     } catch (e) {
       const text = (e as Error).message;
       setError(text);
-      setWarning(text.includes("time budget"));
     } finally {
       setBusy(false);
     }
   }
+  const shown = row?.published_plan || form || row?.draft;
+  const requiredSeconds = (shown?.questions || []).reduce(
+    (sum, q) => sum + q.expected_seconds,
+    0,
+  );
   return (
     <WorkspaceShell section="interviews">
       <Link href="/dashboard?view=interviews" className="back">
@@ -76,7 +78,7 @@ export default function InterviewPage({
               <div className="inline">
                 <span className="badge">
                   {row.published_version
-                    ? `Draft for version ${row.published_version + 1}`
+                    ? `Published version ${row.published_version}`
                     : "Unpublished draft"}
                 </span>
                 {row.published_version && (
@@ -85,10 +87,11 @@ export default function InterviewPage({
                   </span>
                 )}
               </div>
-              <h1>{row.draft.role}</h1>
+              <h1>{shown?.role || "Untitled interview"}</h1>
               <p>
-                Save your draft, review your criteria, then publish a frozen
-                version.
+                {row.published_plan
+                  ? "This published snapshot is read-only. Duplicate to edit."
+                  : "Save your draft, review your criteria, then publish a frozen version."}
               </p>
             </div>
             <div className="actions">
@@ -106,32 +109,19 @@ export default function InterviewPage({
               </button>
               <button
                 className="button"
-                disabled={busy || dirty}
+                disabled={busy || dirty || !!row.published_plan}
                 onClick={() => publish()}
               >
-                {busy
-                  ? "Publishing…"
-                  : dirty
-                    ? "Save draft before publishing"
-                    : "Publish version ↗"}
+                {row.published_plan
+                  ? "Published"
+                  : busy
+                    ? "Publishing…"
+                    : dirty
+                      ? "Save draft before publishing"
+                      : "Publish version ↗"}
               </button>
             </div>
           </div>
-          {warning && (
-            <div className="notice">
-              <p>
-                All required items will remain in the published plan. Incomplete
-                coverage will be visible in the report.
-              </p>
-              <button
-                className="button secondary small"
-                disabled={dirty || busy}
-                onClick={() => publish(true)}
-              >
-                Acknowledge and publish
-              </button>
-            </div>
-          )}
           {row.share_token && (
             <section className="share-bar panel">
               <div>
@@ -184,31 +174,78 @@ export default function InterviewPage({
           )}
           <div className="setup-grid">
             <div>
-              <PlanEditor
-                key={id}
-                initial={row.draft}
-                onDirtyChange={setDirty}
-                onSave={async (plan: Plan) => {
-                  await api(`/interviews/${id}`, "PUT", plan);
-                  setNotice(
-                    "Draft saved. Publish a new version to apply changes to new attempts.",
-                  );
-                  await load();
-                }}
-              />
+              {row.published_plan ? (
+                <section className="panel">
+                  <h2>Frozen rubric</h2>
+                  {row.published_plan.competencies.map((c) => (
+                    <details key={c.id}>
+                      <summary>
+                        {c.name} · Weight {c.weight}
+                        {c.critical ? " · Critical" : ""}
+                      </summary>
+                      <p>{c.expectation}</p>
+                      <dl>
+                        {(row.published_plan?.rubric_version === 2
+                          ? ([
+                              "below",
+                              "limited",
+                              "partial",
+                              "meets",
+                              "exceeds",
+                            ] as const)
+                          : (["below", "meets", "exceeds"] as const)
+                        ).map((key) => (
+                          <div key={key}>
+                            <dt>{key}</dt>
+                            <dd>{c[key]}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                      <p>{c.rationale}</p>
+                    </details>
+                  ))}
+                  <h3>Required questions</h3>
+                  {row.published_plan.questions.map((q) => (
+                    <p key={q.id}>
+                      {q.text}
+                      {q.verbatim ? " · Verbatim" : ""}
+                    </p>
+                  ))}
+                </section>
+              ) : (
+                <PlanEditor
+                  key={id}
+                  initial={row.draft}
+                  onDirtyChange={setDirty}
+                  onPlanChange={setForm}
+                  onSave={async (plan: Plan) => {
+                    const saved = await api<Interview>(
+                      `/interviews/${id}`,
+                      "PUT",
+                      plan,
+                      row.draft_revision ?? 0,
+                    );
+                    setRow({ ...row, ...saved });
+                    setNotice(
+                      "Draft saved. Review this saved revision before publishing.",
+                    );
+                  }}
+                />
+              )}
             </div>
             <aside className="attempts-sidebar">
               <section className="panel">
                 <h2>Time plan</h2>
                 <p className="subtle">
-                  Up to {row.draft.duration_seconds / 60} minutes overall.
+                  Up to{" "}
+                  {Number.isFinite(shown?.duration_seconds)
+                    ? Number(shown?.duration_seconds) / 60
+                    : "—"}{" "}
+                  minutes overall.
                 </p>
                 <p>
-                  {row.draft.questions.reduce(
-                    (sum, q) => sum + q.expected_seconds,
-                    0,
-                  )}{" "}
-                  seconds estimated for {row.draft.questions.length} required
+                  {Number.isFinite(requiredSeconds) ? requiredSeconds : "—"}{" "}
+                  seconds estimated for {shown?.questions.length || 0} required
                   items.
                 </p>
                 <small>

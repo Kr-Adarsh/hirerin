@@ -12,7 +12,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket
 from fastapi.responses import JSONResponse, RedirectResponse
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg.types.json import Jsonb
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, ValidationError
 from starlette.websockets import WebSocketDisconnect
 
 from backend.config import Settings
@@ -33,6 +33,7 @@ CONSENT_VERSION = "2026-12-v2"
 
 class Publish(BaseModel):
     acknowledge_time_warning: bool = False
+    revision: int = Field(default=0, ge=0)
 
 
 def cookie_name(share):
@@ -246,8 +247,17 @@ def create_app(settings=None, model_factory=Models, speech_factory=SpeechOutput,
         return response
 
     @app.get("/api/seed")
-    async def seed(recruiter=Depends(current_recruiter)):
-        return example_plan().model_dump()
+    async def seed(version: int = Query(default=1, ge=1, le=2), recruiter=Depends(current_recruiter)):
+        plan = example_plan().model_dump()
+        if version == 2:
+            plan["rubric_version"] = 2
+            plan["competencies"][0].update(
+                limited="Identifies a retry key but cannot explain where it is enforced.",
+                partial="Explains a durable local unique key but leaves provider recovery unresolved.",
+                rationale="The example role owns checkout writes and recovery.",
+            )
+            plan["questions"][0]["competency_ids"] = ["reliable-writes"]
+        return plan
 
     @app.post("/api/setup/suggest", dependencies=[Depends(csrf_check)])
     async def setup_suggestion(request: Request, body: SetupRequest, recruiter=Depends(current_recruiter)):
@@ -285,6 +295,9 @@ def create_app(settings=None, model_factory=Models, speech_factory=SpeechOutput,
                     v.plan->>'role' AS role,v.plan->>'level' AS level,v.number AS plan_number,
                     a.created_at,a.started_at,a.ended_at,a.finish_reason,
                     a.reviewer_decision->>'outcome' AS decision,a.report IS NOT NULL AS report_ready,
+                    a.report->'scoring' AS scoring,a.report->>'summary' AS key_finding,
+                    CASE WHEN a.report->'scoring' IS NULL AND jsonb_array_length(a.report->'assessments')=1
+                        THEN a.report->'assessments'->0->>'rating' END AS legacy_rating,
                     CASE a.status WHEN 'completed' THEN 'ready' WHEN 'active' THEN 'in_progress'
                         WHEN 'ready' THEN 'not_started' WHEN 'report_failed' THEN 'failed'
                         ELSE a.status END AS status
@@ -312,10 +325,31 @@ def create_app(settings=None, model_factory=Models, speech_factory=SpeechOutput,
         return {"items": rows[:limit], "has_more": len(rows) > limit}
 
     @app.post("/api/interviews", dependencies=[Depends(csrf_check)])
-    async def create_interview(request: Request, plan: Plan, recruiter=Depends(current_recruiter)):
+    async def create_interview(
+        request: Request, plan: Plan | None = None, recruiter=Depends(current_recruiter)
+    ):
+        draft = (
+            plan.model_dump()
+            if plan
+            else {
+                "rubric_version": 2,
+                "role": "Untitled interview",
+                "level": "Junior",
+                "context": "",
+                "duration_seconds": 300,
+                "language": "en",
+                "competencies": [],
+                "questions": [],
+                "qualifications": [],
+                "difficulty": "Match the stated level",
+                "tone": "Calm, direct and attentive",
+                "follow_up_depth": 3,
+                "guidance": "",
+            }
+        )
         return await request.app.state.store.one(
             "INSERT INTO interviews(id,recruiter_id,draft) VALUES(%s,%s,%s) RETURNING *",
-            (identifier(), recruiter["id"], Jsonb(plan.model_dump())),
+            (identifier(), recruiter["id"], Jsonb(draft)),
         )
 
     async def owned_interview(store, interview_id, recruiter):
@@ -339,24 +373,51 @@ def create_app(settings=None, model_factory=Models, speech_factory=SpeechOutput,
             "SELECT id,number,created_at FROM plan_versions WHERE interview_id=%s ORDER BY number DESC",
             (interview_id,),
         )
+        if row["versions"]:
+            version = await store.one(
+                "SELECT plan FROM plan_versions WHERE id=%s", (row["versions"][0]["id"],)
+            )
+            row["published_plan"] = version["plan"]
         return row
 
     @app.put("/api/interviews/{interview_id}", dependencies=[Depends(csrf_check)])
     async def edit_interview(
         request: Request, interview_id: str, plan: Plan, recruiter=Depends(current_recruiter)
     ):
-        await owned_interview(request.app.state.store, interview_id, recruiter)
-        return await request.app.state.store.one(
-            "UPDATE interviews SET draft=%s,updated_at=now() WHERE id=%s RETURNING *",
-            (Jsonb(plan.model_dump()), interview_id),
-        )
+        try:
+            revision = int(request.headers.get("if-match", "0"))
+        except ValueError:
+            raise HTTPException(422, "A valid saved revision is required.") from None
+        async with request.app.state.store.pool.connection() as conn, conn.transaction():
+            row = await (
+                await conn.execute(
+                    "SELECT * FROM interviews WHERE id=%s AND recruiter_id=%s FOR UPDATE",
+                    (interview_id, recruiter["id"]),
+                )
+            ).fetchone()
+            if not row:
+                raise HTTPException(404, "Interview not found.")
+            if row["share_token"]:
+                raise Conflict("Published interviews are read-only. Duplicate to edit.")
+            if row["draft_revision"] != revision:
+                raise Conflict("This draft changed in another tab. Reload before saving.")
+            return await (
+                await conn.execute(
+                    "UPDATE interviews SET draft=%s,draft_revision=draft_revision+1,updated_at=now() WHERE id=%s RETURNING *",
+                    (Jsonb(plan.model_dump()), interview_id),
+                )
+            ).fetchone()
 
     @app.post("/api/interviews/{interview_id}/duplicate", dependencies=[Depends(csrf_check)])
     async def duplicate_interview(request: Request, interview_id: str, recruiter=Depends(current_recruiter)):
         row = await owned_interview(request.app.state.store, interview_id, recruiter)
+        version = await request.app.state.store.one(
+            "SELECT plan FROM plan_versions WHERE interview_id=%s ORDER BY number DESC LIMIT 1",
+            (interview_id,),
+        )
         return await request.app.state.store.one(
             "INSERT INTO interviews(id,recruiter_id,draft) VALUES(%s,%s,%s) RETURNING *",
-            (identifier(), recruiter["id"], Jsonb(row["draft"])),
+            (identifier(), recruiter["id"], Jsonb(version["plan"] if version else row["draft"])),
         )
 
     @app.post("/api/interviews/{interview_id}/publish", dependencies=[Depends(csrf_check)])
@@ -373,9 +434,29 @@ def create_app(settings=None, model_factory=Models, speech_factory=SpeechOutput,
             ).fetchone()
             if not row:
                 raise HTTPException(404)
-            plan = Plan.model_validate(row["draft"])
+            if row["draft_revision"] != body.revision:
+                raise Conflict("The reviewed draft changed. Reload and review it before publishing.")
+            if row["share_token"]:
+                existing = await (
+                    await conn.execute(
+                        "SELECT id,number FROM plan_versions WHERE interview_id=%s ORDER BY number DESC LIMIT 1",
+                        (interview_id,),
+                    )
+                ).fetchone()
+                return {
+                    "version_id": existing["id"],
+                    "version": existing["number"],
+                    "share_token": row["share_token"],
+                    "url": settings.public_origin + "/i/" + row["share_token"],
+                }
+            try:
+                plan = Plan.model_validate(row["draft"])
+            except ValidationError:
+                raise HTTPException(
+                    422, "Complete the role, rubric and scoring descriptions before publishing."
+                ) from None
             warnings = plan.publish_warnings()
-            if warnings and not body.acknowledge_time_warning:
+            if warnings:
                 return JSONResponse({"detail": warnings[0], "warnings": warnings}, status_code=422)
             number = (
                 await (

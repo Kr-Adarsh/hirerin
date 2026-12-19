@@ -2,6 +2,7 @@ export async function api<T = unknown>(
   path: string,
   method = "GET",
   body?: unknown,
+  revision?: number,
 ): Promise<T> {
   const csrf =
     typeof document === "undefined"
@@ -16,6 +17,7 @@ export async function api<T = unknown>(
     cache: "no-store",
     headers: {
       "Content-Type": "application/json",
+      ...(revision === undefined ? {} : { "If-Match": String(revision) }),
       ...(method !== "GET" ? { "X-CSRF-Token": decodeURIComponent(csrf) } : {}),
     },
     body: body === undefined ? undefined : JSON.stringify(body),

@@ -1,37 +1,243 @@
 "use client";
 import { useEffect, useState } from "react";
-import type { Plan } from "@/lib/types";
+import type { Competency, Plan, Question } from "@/lib/types";
 import { AutoConfigure } from "@/components/AutoConfigure";
+
+const V2_ANCHORS = [
+  {
+    key: "expectation",
+    label: "What should a good answer demonstrate?",
+    maxLength: 2000,
+  },
+  { key: "below", label: "0 · Demonstrably incorrect", maxLength: 1000 },
+  { key: "limited", label: "1 · Limited", maxLength: 1000 },
+  { key: "partial", label: "2 · Partial", maxLength: 1000 },
+  { key: "meets", label: "3 · Meets the bar", maxLength: 1000 },
+  { key: "exceeds", label: "4 · Exceeds the bar", maxLength: 1000 },
+] as const;
+
+const LEGACY_ANCHORS = [
+  {
+    key: "expectation",
+    label: "What should a good answer demonstrate?",
+    maxLength: 2000,
+  },
+  { key: "below", label: "Below the bar", maxLength: 1000 },
+  { key: "meets", label: "Meets the bar", maxLength: 1000 },
+  { key: "exceeds", label: "Exceeds the bar", maxLength: 1000 },
+] as const;
+
+const parseNum = (raw: string, scale = 1, round = false): number => {
+  if (raw.trim() === "") return NaN;
+  const n = Number(raw) * scale;
+  if (!Number.isFinite(n)) return NaN;
+  return round ? Math.round(n) : n;
+};
+
+const validWeight = (w: number) => Number.isFinite(w) && w > 0 && w <= 100;
+const validQuestionSec = (s: number) =>
+  Number.isFinite(s) && s >= 10 && s <= 1800;
+
+function createCompetency(isV2: boolean): Competency {
+  return {
+    id: crypto.randomUUID(),
+    name: "",
+    expectation: "",
+    below: "",
+    meets: "",
+    exceeds: "",
+    weight: 1,
+    ...(isV2
+      ? { limited: "", partial: "", critical: false, rationale: "" }
+      : {}),
+  };
+}
+
+function createQuestion(): Question {
+  return {
+    id: crypto.randomUUID(),
+    text: "",
+    verbatim: false,
+    expected_seconds: 90,
+    competency_ids: [],
+  };
+}
 
 export function PlanEditor({
   initial,
   onSave,
   onDirtyChange,
+  onPlanChange,
 }: {
   initial: Plan;
   onSave: (plan: Plan) => Promise<void>;
   onDirtyChange: (dirty: boolean) => void;
+  onPlanChange?: (plan: Plan) => void;
 }) {
   const [plan, setPlan] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [removalError, setRemovalError] = useState<{
+    id: string;
+    message: string;
+  } | null>(null);
+
+  const isV2 = plan.rubric_version === 2;
+  const anchors = isV2 ? V2_ANCHORS : LEGACY_ANCHORS;
+  const knownIds = new Set(plan.competencies.map((c) => c.id));
+
+  const validDuration =
+    Number.isFinite(plan.duration_seconds) &&
+    plan.duration_seconds >= 1 &&
+    plan.duration_seconds <= 1800;
+  const validFollowUp =
+    Number.isFinite(plan.follow_up_depth) &&
+    Number.isInteger(plan.follow_up_depth) &&
+    plan.follow_up_depth >= 0 &&
+    plan.follow_up_depth <= 8;
+
+  const allWeightsValid =
+    plan.competencies.length > 0 &&
+    plan.competencies.every((c) => validWeight(c.weight));
+  const totalWeight = allWeightsValid
+    ? plan.competencies.reduce((n, c) => n + c.weight, 0)
+    : 0;
+
+  const allQuestionSecsValid = plan.questions.every((q) =>
+    validQuestionSec(q.expected_seconds),
+  );
+  const totalRequiredSeconds = allQuestionSecsValid
+    ? plan.questions.reduce((n, q) => n + q.expected_seconds, 0)
+    : NaN;
+  const exceedsCap =
+    validDuration &&
+    allQuestionSecsValid &&
+    totalRequiredSeconds > plan.duration_seconds;
+
+  const validAnchors = (c: Competency) =>
+    c.name.trim() !== "" &&
+    c.expectation.trim() !== "" &&
+    c.below.trim() !== "" &&
+    c.meets.trim() !== "" &&
+    c.exceeds.trim() !== "" &&
+    (!isV2 ||
+      ((c.limited ?? "").trim() !== "" && (c.partial ?? "").trim() !== ""));
+
+  const unknownMappings = (q: Question) =>
+    (q.competency_ids ?? []).filter((id) => !knownIds.has(id));
+
+  const canSave =
+    plan.role.trim() !== "" &&
+    plan.level.trim() !== "" &&
+    validDuration &&
+    validFollowUp &&
+    plan.competencies.length > 0 &&
+    plan.competencies.length <= 12 &&
+    plan.competencies.every((c) => validWeight(c.weight) && validAnchors(c)) &&
+    plan.questions.every(
+      (q) =>
+        q.text.trim() !== "" &&
+        validQuestionSec(q.expected_seconds) &&
+        unknownMappings(q).length === 0,
+    );
+
+  const isDirty = JSON.stringify(plan) !== JSON.stringify(initial);
+
   useEffect(() => {
-    onDirtyChange(JSON.stringify(plan) !== JSON.stringify(initial));
-  }, [plan, initial, onDirtyChange]);
+    onDirtyChange(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  useEffect(() => {
+    onPlanChange?.(plan);
+  }, [plan, onPlanChange]);
+
   const update = <K extends keyof Plan>(key: K, value: Plan[K]) =>
     setPlan((p) => ({ ...p, [key]: value }));
+
+  const updateCompetency = (index: number, patch: Partial<Competency>) =>
+    setPlan((p) => ({
+      ...p,
+      competencies: p.competencies.map((x, j) =>
+        j === index ? { ...x, ...patch } : x,
+      ),
+    }));
+
+  const updateQuestion = (index: number, patch: Partial<Question>) =>
+    setPlan((p) => ({
+      ...p,
+      questions: p.questions.map((x, j) =>
+        j === index ? { ...x, ...patch } : x,
+      ),
+    }));
+
+  function resetToSaved() {
+    setPlan(structuredClone(initial));
+    setRemovalError(null);
+    setError("");
+  }
+
+  function removeCompetency(index: number) {
+    const target = plan.competencies[index];
+    if (!target) return;
+    const mappedItems = plan.questions
+      .map((q, idx) =>
+        (q.competency_ids ?? []).includes(target.id) ? idx + 1 : null,
+      )
+      .filter((n): n is number => n !== null);
+    if (mappedItems.length > 0) {
+      const label = target.name.trim() || `Competency ${index + 1}`;
+      setRemovalError({
+        id: target.id,
+        message: `Cannot remove "${label}" while it is mapped to required ${mappedItems.length === 1 ? "item" : "items"} ${mappedItems.join(", ")}. Uncheck those mappings first.`,
+      });
+      return;
+    }
+    setRemovalError(null);
+    update(
+      "competencies",
+      plan.competencies.filter((_, j) => j !== index),
+    );
+  }
+
+  function toggleQuestionCompetency(
+    questionIndex: number,
+    competencyId: string,
+    checked: boolean,
+  ) {
+    const q = plan.questions[questionIndex];
+    if (!q) return;
+    const current = q.competency_ids ?? [];
+    const next = checked
+      ? current.includes(competencyId)
+        ? current
+        : [...current, competencyId]
+      : current.filter((id) => id !== competencyId);
+    updateQuestion(questionIndex, { competency_ids: next });
+    if (removalError?.id === competencyId && !checked) setRemovalError(null);
+  }
+
   async function save(event: React.FormEvent) {
     event.preventDefault();
+    if (!canSave) return;
+    const snapshot = structuredClone(plan);
     setBusy(true);
     setError("");
     try {
-      await onSave(plan);
+      await onSave(snapshot);
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setBusy(false);
     }
   }
+
+  const feasibilityBadge =
+    !validDuration || !allQuestionSecsValid
+      ? { className: "badge warning", text: "Timing —" }
+      : exceedsCap
+        ? { className: "badge negative", text: "Exceeds time cap" }
+        : { className: "badge positive", text: "Fits time cap" };
+
   return (
     <form
       onSubmit={save}
@@ -43,8 +249,53 @@ export function PlanEditor({
     >
       <AutoConfigure
         plan={plan}
-        onApply={(patch) => setPlan((p) => ({ ...p, ...patch }))}
+        onApply={(patch) => {
+          setPlan((p) => ({ ...p, ...patch }));
+          setRemovalError(null);
+        }}
       />
+      <section
+        className="panel"
+        aria-label="Live plan summary"
+        aria-live="polite"
+      >
+        <div className="inline spread">
+          <div className="inline">
+            <span className="badge outline">
+              {plan.level.trim() || "Level unset"}
+            </span>
+            <span className="badge">
+              {isV2
+                ? "v2 rubric · 5 levels (0–4)"
+                : "Legacy rubric · 3 anchors"}
+            </span>
+            <span className="badge">
+              {validDuration
+                ? `${Number((plan.duration_seconds / 60).toFixed(2))} min cap (${plan.duration_seconds}s)`
+                : "Time cap —"}
+            </span>
+            <span className="badge">
+              {plan.questions.length} required{" "}
+              {plan.questions.length === 1 ? "item" : "items"}
+            </span>
+            <span className="badge">
+              {allQuestionSecsValid
+                ? `${totalRequiredSeconds}s required`
+                : "Required time —"}
+            </span>
+          </div>
+          <span className={feasibilityBadge.className}>
+            {feasibilityBadge.text}
+          </span>
+        </div>
+        {exceedsCap && (
+          <p className="notice">
+            Required items ({totalRequiredSeconds}s) exceed the time cap (
+            {plan.duration_seconds}s). Adjust items or cap so the required plan
+            fits before publishing.
+          </p>
+        )}
+      </section>
       <section className="panel">
         <div className="section-heading">
           <div>
@@ -79,12 +330,13 @@ export function PlanEditor({
               min={1 / 60}
               max={30}
               step="any"
-              value={plan.duration_seconds / 60}
+              value={
+                Number.isFinite(plan.duration_seconds)
+                  ? Number((plan.duration_seconds / 60).toFixed(4))
+                  : ""
+              }
               onChange={(e) =>
-                update(
-                  "duration_seconds",
-                  Math.round(Number(e.target.value) * 60),
-                )
+                update("duration_seconds", parseNum(e.target.value, 60, true))
               }
             />
           </label>
@@ -113,111 +365,136 @@ export function PlanEditor({
             <p>
               Clear expectations make the conversation and assessment useful.
             </p>
+            {isV2 && (
+              <p className="subtle">
+                Scoring scale: 0 Below · 1 Limited · 2 Partial · 3 Meets · 4
+                Exceeds
+              </p>
+            )}
           </div>
         </div>
-        {plan.competencies.map((c, i) => (
-          <details
-            className="competency-editor"
-            key={c.id}
-            open={i === 0 || !initial.competencies.some((x) => x.id === c.id)}
-          >
-            <summary>
-              {c.name || `Competency ${i + 1}`}
-              <span className="subtle">
-                Weight {c.weight} · Three scoring anchors
-              </span>
-            </summary>
-            <fieldset aria-label={`Competency ${i + 1}`}>
-              <div className="competency-identity">
-                <label>
-                  Name
-                  <input
-                    required
-                    maxLength={120}
-                    value={c.name}
-                    onChange={(e) =>
-                      update(
-                        "competencies",
-                        plan.competencies.map((x, j) =>
-                          j === i ? { ...x, name: e.target.value } : x,
-                        ),
-                      )
-                    }
-                  />
-                </label>
-                <label>
-                  Weight
-                  <input
-                    type="number"
-                    required
-                    min={Number.MIN_VALUE}
-                    max={100}
-                    step="any"
-                    value={c.weight}
-                    onChange={(e) =>
-                      update(
-                        "competencies",
-                        plan.competencies.map((x, j) =>
-                          j === i
-                            ? { ...x, weight: Number(e.target.value) }
-                            : x,
-                        ),
-                      )
-                    }
-                  />
-                </label>
-              </div>
-              <div className="scoring-fields">
-                {(["expectation", "below", "meets", "exceeds"] as const).map(
-                  (key) => (
-                    <label key={key}>
-                      {
-                        {
-                          expectation: "What should a good answer demonstrate?",
-                          below: "Below the bar",
-                          meets: "Meets the bar",
-                          exceeds: "Exceeds the bar",
-                        }[key]
+        {plan.competencies.length === 0 && (
+          <p className="notice">
+            This draft has no criteria yet. Add at least one competency with
+            valid anchors and weight before saving.
+          </p>
+        )}
+        {plan.competencies.map((c, i) => {
+          const weightOk = validWeight(c.weight);
+          const share =
+            allWeightsValid && weightOk && totalWeight > 0
+              ? `${Number(((c.weight / totalWeight) * 100).toFixed(1))}%`
+              : "—";
+          return (
+            <details
+              className="competency-editor"
+              key={c.id}
+              open={i === 0 || !initial.competencies.some((x) => x.id === c.id)}
+            >
+              <summary>
+                {c.name || `Competency ${i + 1}`}
+                <span className="subtle">
+                  {weightOk ? `Weight ${c.weight} (${share})` : "Weight —"} ·{" "}
+                  {isV2
+                    ? "Five scoring anchors (0–4)"
+                    : "Three scoring anchors"}
+                  {isV2 && c.critical ? " · Critical" : ""}
+                </span>
+              </summary>
+              <fieldset aria-label={`Competency ${i + 1}`}>
+                <div className="competency-identity">
+                  <label>
+                    Name
+                    <input
+                      required
+                      maxLength={120}
+                      value={c.name}
+                      onChange={(e) =>
+                        updateCompetency(i, { name: e.target.value })
                       }
+                    />
+                  </label>
+                  <label>
+                    Weight <span className="subtle">({share})</span>
+                    <input
+                      type="number"
+                      required
+                      min={Number.MIN_VALUE}
+                      max={100}
+                      step="any"
+                      value={Number.isFinite(c.weight) ? c.weight : ""}
+                      onChange={(e) =>
+                        updateCompetency(i, {
+                          weight: parseNum(e.target.value),
+                        })
+                      }
+                    />
+                  </label>
+                </div>
+                {isV2 && (
+                  <>
+                    <label className="check">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(c.critical)}
+                        onChange={(e) =>
+                          updateCompetency(i, { critical: e.target.checked })
+                        }
+                      />
+                      Critical requirement (review if below meets or unassessed)
+                    </label>
+                    <label>
+                      Rationale <span className="subtle">(optional)</span>
+                      <textarea
+                        rows={2}
+                        maxLength={1000}
+                        value={c.rationale ?? ""}
+                        onChange={(e) =>
+                          updateCompetency(i, { rationale: e.target.value })
+                        }
+                        placeholder="Why this criterion or its critical status matters"
+                      />
+                    </label>
+                  </>
+                )}
+                <div className="scoring-fields">
+                  {anchors.map(({ key, label, maxLength }) => (
+                    <label key={key}>
+                      {label}
                       <textarea
                         rows={2}
                         required
-                        maxLength={key === "expectation" ? 2000 : 1000}
-                        value={c[key]}
+                        maxLength={maxLength}
+                        value={c[key] ?? ""}
                         onChange={(e) =>
-                          update(
-                            "competencies",
-                            plan.competencies.map((x, j) =>
-                              j === i ? { ...x, [key]: e.target.value } : x,
-                            ),
-                          )
+                          updateCompetency(i, {
+                            [key]: e.target.value,
+                          } as Partial<Competency>)
                         }
                       />
                     </label>
-                  ),
+                  ))}
+                </div>
+                <p className="subtle">
+                  Insufficient evidence is always available. Missing evidence is
+                  never scored as zero.
+                </p>
+                {removalError?.id === c.id && (
+                  <p className="error" role="alert">
+                    {removalError.message}
+                  </p>
                 )}
-              </div>
-              <p className="subtle">
-                Insufficient evidence is always available. Missing evidence is
-                never scored as zero.
-              </p>
-              {plan.competencies.length > 1 && (
                 <button
                   type="button"
                   className="text-button danger"
-                  onClick={() =>
-                    update(
-                      "competencies",
-                      plan.competencies.filter((_, j) => j !== i),
-                    )
-                  }
+                  onClick={() => removeCompetency(i)}
                 >
                   Remove competency
                 </button>
-              )}
-            </fieldset>
-          </details>
-        ))}
+              </fieldset>
+            </details>
+          );
+        })}
         <button
           type="button"
           className="button secondary small"
@@ -225,15 +502,7 @@ export function PlanEditor({
           onClick={() =>
             update("competencies", [
               ...plan.competencies,
-              {
-                id: crypto.randomUUID(),
-                name: "",
-                expectation: "",
-                below: "",
-                meets: "",
-                exceeds: "",
-                weight: 1,
-              },
+              createCompetency(isV2),
             ])
           }
         >
@@ -253,97 +522,132 @@ export function PlanEditor({
             Verbatim questions must be heard exactly. Other topics can be
             covered naturally. Requirements are never silently removed.
           </p>
-          {plan.questions.map((q, i) => (
-            <fieldset key={q.id}>
-              <legend>Required item {i + 1}</legend>
-              <label>
-                Question or topic
-                <textarea
-                  required
-                  rows={2}
-                  value={q.text}
-                  onChange={(e) =>
-                    update(
-                      "questions",
-                      plan.questions.map((x, j) =>
-                        j === i ? { ...x, text: e.target.value } : x,
-                      ),
-                    )
-                  }
-                />
-              </label>
-              <div className="inline">
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    checked={q.verbatim}
-                    onChange={(e) =>
-                      update(
-                        "questions",
-                        plan.questions.map((x, j) =>
-                          j === i ? { ...x, verbatim: e.target.checked } : x,
-                        ),
-                      )
-                    }
-                  />{" "}
-                  Ask verbatim
-                </label>
+          {plan.questions.map((q, i) => {
+            const unknownIds = unknownMappings(q);
+            const mappedIds = q.competency_ids ?? [];
+            return (
+              <fieldset key={q.id}>
+                <legend>Required item {i + 1}</legend>
                 <label>
-                  Estimated seconds
-                  <input
-                    type="number"
-                    min={10}
-                    max={1800}
-                    value={q.expected_seconds}
+                  Question or topic
+                  <textarea
+                    required
+                    rows={2}
+                    value={q.text}
                     onChange={(e) =>
-                      update(
-                        "questions",
-                        plan.questions.map((x, j) =>
-                          j === i
-                            ? { ...x, expected_seconds: Number(e.target.value) }
-                            : x,
-                        ),
-                      )
+                      updateQuestion(i, { text: e.target.value })
                     }
                   />
                 </label>
-              </div>
-              <button
-                type="button"
-                className="text-button danger"
-                onClick={() =>
-                  update(
-                    "questions",
-                    plan.questions.filter((_, j) => j !== i),
-                  )
-                }
-              >
-                Remove item
-              </button>
-            </fieldset>
-          ))}
+                <div className="inline">
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      checked={q.verbatim}
+                      onChange={(e) =>
+                        updateQuestion(i, { verbatim: e.target.checked })
+                      }
+                    />{" "}
+                    Ask verbatim
+                  </label>
+                  <label>
+                    Estimated seconds
+                    <input
+                      type="number"
+                      required
+                      min={10}
+                      max={1800}
+                      value={
+                        Number.isFinite(q.expected_seconds)
+                          ? q.expected_seconds
+                          : ""
+                      }
+                      onChange={(e) =>
+                        updateQuestion(i, {
+                          expected_seconds: parseNum(e.target.value),
+                        })
+                      }
+                    />
+                  </label>
+                </div>
+                <fieldset>
+                  <legend>Mapped criteria (optional)</legend>
+                  {plan.competencies.length === 0 ? (
+                    <p className="subtle">
+                      Add criteria above to map this item.
+                    </p>
+                  ) : (
+                    <div className="inline">
+                      {plan.competencies.map((c, cIndex) => (
+                        <label key={c.id} className="check">
+                          <input
+                            type="checkbox"
+                            checked={mappedIds.includes(c.id)}
+                            onChange={(e) =>
+                              toggleQuestionCompetency(
+                                i,
+                                c.id,
+                                e.target.checked,
+                              )
+                            }
+                          />
+                          {c.name.trim() || `Competency ${cIndex + 1}`}
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                  {unknownIds.length > 0 && (
+                    <div className="error" role="alert">
+                      <p>
+                        Unknown criterion mapping(s): {unknownIds.join(", ")}.
+                        Remove unknown mappings before saving.
+                      </p>
+                      <div className="actions">
+                        <button
+                          type="button"
+                          className="button secondary small"
+                          onClick={() =>
+                            updateQuestion(i, {
+                              competency_ids: mappedIds.filter(
+                                (id) => !unknownIds.includes(id),
+                              ),
+                            })
+                          }
+                        >
+                          Remove unknown mappings
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </fieldset>
+                <button
+                  type="button"
+                  className="text-button danger"
+                  onClick={() =>
+                    update(
+                      "questions",
+                      plan.questions.filter((_, j) => j !== i),
+                    )
+                  }
+                >
+                  Remove item
+                </button>
+              </fieldset>
+            );
+          })}
           <button
             type="button"
             className="button secondary small"
             onClick={() =>
-              update("questions", [
-                ...plan.questions,
-                {
-                  id: crypto.randomUUID(),
-                  text: "",
-                  verbatim: false,
-                  expected_seconds: 90,
-                },
-              ])
+              update("questions", [...plan.questions, createQuestion()])
             }
           >
             + Add required item
           </button>
-          {plan.questions.reduce((n, q) => n + q.expected_seconds, 0) >
-            plan.duration_seconds && (
+          {exceedsCap && (
             <p className="notice">
               The required items exceed the time cap. Adjust the plan before
-              publishing, or explicitly acknowledge the risk.
+              publishing.
             </p>
           )}
           <label>
@@ -383,11 +687,16 @@ export function PlanEditor({
               Follow-up depth
               <input
                 type="number"
+                required
                 min={0}
                 max={8}
-                value={plan.follow_up_depth}
+                value={
+                  Number.isFinite(plan.follow_up_depth)
+                    ? plan.follow_up_depth
+                    : ""
+                }
                 onChange={(e) =>
-                  update("follow_up_depth", Number(e.target.value))
+                  update("follow_up_depth", parseNum(e.target.value))
                 }
               />
             </label>
@@ -412,9 +721,19 @@ export function PlanEditor({
         <span className="subtle">
           Saving a draft never changes a published version.
         </span>
-        <button className="button" disabled={busy}>
-          {busy ? "Saving…" : "Save draft"}
-        </button>
+        <div className="actions">
+          <button
+            type="button"
+            className="button secondary"
+            disabled={busy || !isDirty}
+            onClick={resetToSaved}
+          >
+            Reset to saved
+          </button>
+          <button className="button" disabled={busy || !canSave}>
+            {busy ? "Saving…" : "Save draft"}
+          </button>
+        </div>
       </div>
     </form>
   );

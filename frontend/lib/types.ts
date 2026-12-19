@@ -6,14 +6,20 @@ export type Competency = {
   meets: string;
   exceeds: string;
   weight: number;
+  limited?: string;
+  partial?: string;
+  critical?: boolean;
+  rationale?: string;
 };
 export type Question = {
   id: string;
   text: string;
   verbatim: boolean;
   expected_seconds: number;
+  competency_ids?: string[];
 };
 export type Plan = {
+  rubric_version?: 1 | 2;
   role: string;
   level: string;
   context: string;
@@ -37,6 +43,8 @@ export type Interview = {
   completed_count: number;
   created_at: string;
   updated_at: string;
+  draft_revision?: number;
+  published_plan?: Plan;
   attempts?: Attempt[];
   versions?: { id: string; number: number }[];
 };
@@ -57,19 +65,33 @@ export type Evidence = {
 };
 export type Assessment = {
   competency_id: string;
-  rating: string;
-  coverage: string;
+  rating: string | number | null;
+  coverage?: string;
+  status?: "assessed" | "insufficient_evidence";
   summary: string;
   evidence: Evidence[];
   next_question: string;
 };
 export type Report = {
+  rubric_version?: 2;
+  scoring?: ScoreSummary;
   summary: string;
   strengths: string[];
   gaps: string[];
   assessments: Assessment[];
   qualifications: Record<string, string>[];
   needs_review: string[];
+};
+export type ScoreSummary = {
+  complete: boolean;
+  coverage: number;
+  earned: number;
+  final_score: number | null;
+  possible_min: number;
+  possible_max: number;
+  critical_flags: string[];
+  unresolved: string[];
+  weights: Record<string, number>;
 };
 export type Metric = {
   name: string;
@@ -94,6 +116,9 @@ export type Attempt = {
 };
 
 export type ResultRow = {
+  scoring?: ScoreSummary | null;
+  key_finding?: string | null;
+  legacy_rating?: string | null;
   id: string;
   interview_id: string;
   candidate_name: string | null;

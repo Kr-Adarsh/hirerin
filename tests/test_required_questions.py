@@ -13,8 +13,10 @@ def test_required_questions_do_not_prevent_an_adaptive_probe_when_time_allows(cl
             "expected_seconds": 60,
         }
     )
-    client.put(f"/api/interviews/{interview['id']}", json=plan, headers=csrf(client))
-    client.post(f"/api/interviews/{interview['id']}/publish", json={}, headers=csrf(client))
+    editable = client.post("/api/interviews", json=plan, headers=csrf(client)).json()
+    share = client.post(f"/api/interviews/{editable['id']}/publish", json={}, headers=csrf(client)).json()[
+        "share_token"
+    ]
     consent(client, share)
     with socket(client, share) as ws:
         heard(ws)

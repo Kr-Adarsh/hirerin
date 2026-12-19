@@ -148,12 +148,12 @@ function Workspace() {
       `/dashboard${view === "interviews" ? "?view=interviews" : ""}`,
     );
   }
-  async function create() {
+  async function create(example = false) {
     setBusy(true);
     setActionError("");
     try {
-      const plan = await api<Plan>("/seed");
-      const row = await api<Interview>("/interviews", "POST", plan);
+      const seed = example ? await api<Plan>("/seed?version=2") : undefined;
+      const row = await api<Interview>("/interviews", "POST", seed);
       router.push(`/interviews/${row.id}`);
     } catch (e) {
       setActionError((e as Error).message);
@@ -212,10 +212,23 @@ function Workspace() {
   const filtered = !!(q || role || status || scope || planStatus);
   const returnTo = `/dashboard${params.size ? `?${params}` : ""}`;
   const createButton = (
-    <button className={styles.primary} onClick={create} disabled={busy}>
-      <span aria-hidden>＋</span>
-      {busy ? "Creating…" : "Create interview"}
-    </button>
+    <div className="actions">
+      <button
+        className={styles.primary}
+        onClick={() => create()}
+        disabled={busy}
+      >
+        <span aria-hidden>＋</span>
+        {busy ? "Creating…" : "Create interview"}
+      </button>
+      <button
+        className="button secondary"
+        disabled={busy}
+        onClick={() => create(true)}
+      >
+        Use backend example
+      </button>
+    </div>
   );
   return (
     <WorkspaceShell section={view}>

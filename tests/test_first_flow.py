@@ -100,10 +100,14 @@ def test_plan_versions_are_frozen_and_closing_link_preserves_resume(client):
     plan = interview["draft"]
     plan["role"] = "Database Engineer"
     assert (
-        client.put(f"/api/interviews/{interview['id']}", json=plan, headers=csrf(client)).status_code == 200
+        client.put(f"/api/interviews/{interview['id']}", json=plan, headers=csrf(client)).status_code == 409
     )
+    copy = client.post(f"/api/interviews/{interview['id']}/duplicate", headers=csrf(client)).json()
+    assert client.put(f"/api/interviews/{copy['id']}", json=plan, headers=csrf(client)).status_code == 200
     assert (
-        client.post(f"/api/interviews/{interview['id']}/publish", json={}, headers=csrf(client)).status_code
+        client.post(
+            f"/api/interviews/{copy['id']}/publish", json={"revision": 1}, headers=csrf(client)
+        ).status_code
         == 200
     )
     report = client.get(f"/api/attempts/{first['id']}").json()

@@ -93,8 +93,28 @@ export function ResultsTable({
                 <span
                   className={`${styles.status} ${styles[row.status] || ""}`}
                 >
-                  {statuses[row.status] || row.status}
+                  {row.scoring
+                    ? row.scoring.complete
+                      ? `${row.scoring.final_score?.toFixed(1)} / 100`
+                      : "Assessment incomplete"
+                    : statuses[row.status] || row.status}
                 </span>
+                {row.scoring && (
+                  <small>
+                    Coverage {row.scoring.coverage.toFixed(1)}%
+                    {row.scoring.critical_flags.length
+                      ? " · Critical review"
+                      : ""}
+                  </small>
+                )}
+                {!row.scoring && row.legacy_rating && (
+                  <small>
+                    {row.legacy_rating.replaceAll("_", " ")} · Legacy rubric
+                  </small>
+                )}
+                {row.key_finding && (
+                  <small>{row.key_finding.slice(0, 140)}</small>
+                )}
               </td>
               <td className={styles.decisionCell}>
                 <span

@@ -39,6 +39,11 @@ export function AssessmentView({
     [error, setError] = useState(""),
     [deleteConfirm, setDeleteConfirm] = useState(false);
   const report = attempt.report;
+  const score = report?.scoring;
+  const points = (value: number) =>
+    new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(
+      value,
+    );
   useEffect(() => {
     const sync = () =>
       setTab(
@@ -172,6 +177,54 @@ export function AssessmentView({
           )}
           {tab === "overview" && report && (
             <>
+              {score && (
+                <section className="panel" aria-label="Weighted assessment">
+                  <h2>
+                    {score.complete
+                      ? `${points(score.final_score!)} / 100`
+                      : "Assessment incomplete"}
+                  </h2>
+                  <p>
+                    Coverage {points(score.coverage)}%
+                    {!score.complete &&
+                      ` · ${points(score.earned)} points out of ${points(score.coverage)} assessed`}
+                  </p>
+                  {score.critical_flags.length > 0 && (
+                    <p className="notice">
+                      Critical requirements need human review:{" "}
+                      {score.critical_flags
+                        .map(
+                          (id) =>
+                            attempt.plan.competencies.find((c) => c.id === id)
+                              ?.name || id,
+                        )
+                        .join(", ")}
+                    </p>
+                  )}
+                  <p>{report.summary}</p>
+                  <details>
+                    <summary>Score details</summary>
+                    <p>
+                      Possible interval {points(score.possible_min)}–
+                      {points(score.possible_max)} / 100. Meets expectations on
+                      every criterion gives 75 / 100; no automatic hiring
+                      cutoff.
+                    </p>
+                    {score.unresolved.map((id) => (
+                      <p key={id}>
+                        {
+                          attempt.plan.competencies.find((c) => c.id === id)
+                            ?.name
+                        }
+                        :{" "}
+                        {report.assessments.find((a) => a.competency_id === id)
+                          ?.next_question ||
+                          "Gather evidence against the frozen criterion."}
+                      </p>
+                    ))}
+                  </details>
+                </section>
+              )}
               <section className={`panel summary-panel ${styles.summary}`}>
                 <span className="eyebrow">What the conversation showed</span>
                 <h2>{report.summary}</h2>
@@ -234,18 +287,27 @@ export function AssessmentView({
                     <summary>
                       <div>
                         <span className="eyebrow">
-                          Weight {skill?.weight || 1}
+                          {score
+                            ? `${points(score.weights[a.competency_id] || 0)}% of total`
+                            : `Weight ${skill?.weight || 1}`}
                         </span>
                         <h3>{skill?.name || a.competency_id}</h3>
                       </div>
                       <div className={styles.badges}>
                         <span className="badge">
-                          {coverage[a.coverage] || a.coverage}
+                          {a.status
+                            ? a.status === "assessed"
+                              ? "Assessed"
+                              : "Insufficient evidence"
+                            : coverage[a.coverage || ""] || a.coverage}
                         </span>
                         <span
-                          className={`badge ${a.rating === "insufficient_evidence" ? "" : "positive"}`}
+                          className={`badge ${(typeof a.rating === "number" ? a.rating >= 3 : a.rating === "meets" || a.rating === "exceeds") ? "positive" : ""}`}
                         >
-                          {ratings[a.rating] || a.rating}
+                          {typeof a.rating === "number"
+                            ? `${a.rating} / 4 · ${["Demonstrably incorrect", "Limited", "Partial", "Meets", "Exceeds"][a.rating]}`
+                            : ratings[a.rating || "insufficient_evidence"] ||
+                              a.rating}
                         </span>
                       </div>
                     </summary>
@@ -293,14 +355,25 @@ export function AssessmentView({
                         </summary>
                         {skill && (
                           <dl>
-                            {(["below", "meets", "exceeds"] as const).map(
-                              (level) => (
-                                <div key={level}>
-                                  <dt>{ratings[level]}</dt>
-                                  <dd>{skill[level]}</dd>
-                                </div>
-                              ),
-                            )}
+                            {(attempt.plan.rubric_version === 2
+                              ? ([
+                                  "below",
+                                  "limited",
+                                  "partial",
+                                  "meets",
+                                  "exceeds",
+                                ] as const)
+                              : (["below", "meets", "exceeds"] as const)
+                            ).map((level) => (
+                              <div key={level}>
+                                <dt>
+                                  {attempt.plan.rubric_version === 2
+                                    ? `${["below", "limited", "partial", "meets", "exceeds"].indexOf(level)} · ${level}`
+                                    : ratings[level]}
+                                </dt>
+                                <dd>{skill[level]}</dd>
+                              </div>
+                            ))}
                           </dl>
                         )}
                       </details>
