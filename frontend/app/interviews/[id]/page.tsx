@@ -290,8 +290,8 @@ export default function InterviewPage({
                 </small>
               </section>
               <p className="subtle side-note">
-                Existing attempts keep their original plan and rubric, even when
-                you publish changes.
+                Published interviews keep their reviewed plan and rubric.
+                Duplicate an interview to make changes.
               </p>
             </aside>
           </div>

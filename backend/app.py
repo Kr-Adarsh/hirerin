@@ -403,6 +403,7 @@ def create_app(settings=None, model_factory=Models, speech_factory=SpeechOutput,
             "SELECT id,number,created_at FROM plan_versions WHERE interview_id=%s ORDER BY number DESC",
             (interview_id,),
         )
+        row["published_version"] = row["versions"][0]["number"] if row["versions"] else None
         if row["versions"]:
             version = await store.one(
                 "SELECT plan FROM plan_versions WHERE id=%s", (row["versions"][0]["id"],)

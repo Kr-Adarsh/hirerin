@@ -7,6 +7,7 @@ def test_fresh_draft_is_empty_and_cannot_be_published(client):
     assert draft["draft"]["role"] == "Untitled interview"
     assert draft["draft"]["competencies"] == [] and draft["draft"]["questions"] == []
     assert draft["draft"]["rubric_version"] == 2
+    assert client.get(f"/api/interviews/{draft['id']}").json()["published_version"] is None
     assert (
         client.post(f"/api/interviews/{draft['id']}/publish", json={}, headers=csrf(client)).status_code
         == 422
@@ -27,6 +28,8 @@ def test_stale_save_and_publish_cannot_change_reviewed_revision(client):
     first = client.post(path + "/publish", json={"revision": 1}, headers=csrf(client)).json()
     second = client.post(path + "/publish", json={"revision": 1}, headers=csrf(client)).json()
     assert first == second
+    detail = client.get(path).json()
+    assert detail["published_version"] == 1 and detail["published_plan"]["role"] == "Reviewed role"
     frozen = query(client, "SELECT plan FROM plan_versions WHERE interview_id=%s", (draft["id"],))
     assert len(frozen) == 1 and frozen[0]["plan"]["role"] == "Reviewed role"
     assert client.put(path, json=plan, headers={**csrf(client), "if-match": "1"}).status_code == 409
