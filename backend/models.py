@@ -19,7 +19,11 @@ class Competency(Model):
     below: str = Field(min_length=1, max_length=1000)
     meets: str = Field(min_length=1, max_length=1000)
     exceeds: str = Field(min_length=1, max_length=1000)
-    weight: float = Field(default=1, gt=0, le=100)
+    weight: float = Field(default=1, gt=0, le=100, allow_inf_nan=False)
+    limited: str = Field(default="", max_length=1000)
+    partial: str = Field(default="", max_length=1000)
+    critical: bool = False
+    rationale: str = Field(default="", max_length=1000)
 
 
 class Question(Model):
@@ -27,9 +31,11 @@ class Question(Model):
     text: str = Field(min_length=1, max_length=1000)
     verbatim: bool = False
     expected_seconds: int = Field(default=90, ge=10, le=1800)
+    competency_ids: list[str] = Field(default_factory=list, max_length=12)
 
 
 class Plan(Model):
+    rubric_version: Literal[1, 2] = 1
     role: str = Field(min_length=1, max_length=120)
     level: str = Field(default="Mid-level", min_length=1, max_length=80)
     context: str = Field(default="", max_length=6000)
@@ -50,6 +56,20 @@ class Plan(Model):
                 raise ValueError("Question and competency IDs must be unique within their lists.")
         if any(len(q) > 1000 for q in self.qualifications):
             raise ValueError("Qualifications must be under 1,000 characters.")
+        if not self.role.strip() or any(not c.name.strip() for c in self.competencies):
+            raise ValueError("Role and competency names cannot be blank.")
+        ids = {c.id for c in self.competencies}
+        for question in self.questions:
+            if (
+                len(set(question.competency_ids)) != len(question.competency_ids)
+                or not set(question.competency_ids) <= ids
+            ):
+                raise ValueError("Question mappings must refer to distinct rubric criteria.")
+        if self.rubric_version == 2 and any(
+            not all(v.strip() for v in (c.below, c.limited, c.partial, c.meets, c.exceeds))
+            for c in self.competencies
+        ):
+            raise ValueError("Every numeric criterion needs five observable rating descriptions.")
         return self
 
     def publish_warnings(self):
@@ -127,6 +147,42 @@ class Evaluation(Model):
 
 class EvidenceAudit(Model):
     unsupported: list[str] = Field(default_factory=list)
+
+
+class NumericAssessment(Model):
+    competency_id: str
+    status: Literal["assessed", "insufficient_evidence"]
+    rating: int | None = Field(default=None, ge=0, le=4, strict=True)
+    summary: str = Field(min_length=1, max_length=2000)
+    evidence: list[Evidence] = Field(default_factory=list, max_length=12)
+    next_question: str = Field(default="", max_length=1000)
+
+    @model_validator(mode="after")
+    def consistent_status(self):
+        if (self.status == "assessed") != (self.rating is not None):
+            raise ValueError("Only assessed criteria have a numeric rating.")
+        return self
+
+
+class NumericEvaluation(Evaluation):
+    rubric_version: Literal[2] = 2
+    assessments: list[NumericAssessment]
+
+
+class ScoreSummary(Model):
+    complete: bool
+    coverage: float
+    earned: float
+    final_score: float | None
+    possible_min: float
+    possible_max: float
+    critical_flags: list[str]
+    unresolved: list[str]
+    weights: dict[str, float]
+
+
+class NumericReport(NumericEvaluation):
+    scoring: ScoreSummary
 
 
 class AnalysisInput(Model):
