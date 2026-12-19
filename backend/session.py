@@ -8,7 +8,7 @@ import time
 import anyio
 from psycopg.types.json import Jsonb
 
-from backend.controller import action_stream, live_context
+from backend.controller import INTRODUCTION, action_stream, live_context, question_progress
 from backend.db import Conflict, now
 from backend.models import AnalysisInput, AnalysisResult, LiveAction, Plan, identifier
 from backend.providers import ProviderError
@@ -148,7 +148,15 @@ class VoiceSession:
                 ),
                 None,
             )
-            if question and question.verbatim and row["text"] != question.text.strip():
+            if (
+                question
+                and question.verbatim
+                and row["text"]
+                not in (
+                    question.text.strip(),
+                    f"{INTRODUCTION} {question.text.strip()}",
+                )
+            ):
                 return
             covered = list(
                 dict.fromkeys(attempt["covered_questions"] + [row["metadata"]["required_question_id"]])
@@ -182,7 +190,10 @@ class VoiceSession:
                 return
             unanswered = [q for q in plan.questions if q.id not in attempt["covered_questions"]]
             objective = attempt["current_objective"] or plan.competencies[0].id
+            _, _, probe_run = question_progress(plan, turns)
+            used = probe_run["count"] if probe_run["objective_id"] == objective else 0
             state = {
+                "probe_budget_remaining": max(0, plan.follow_up_depth - used),
                 "attempt_id": self.attempt_id,
                 "plan_version_id": attempt["plan_version_id"],
                 "revision": attempt["revision"],
@@ -199,7 +210,11 @@ class VoiceSession:
             await self.metric("response_graph_ms", (time.monotonic() - graph_started) * 1000)
             previous = next((t for t in reversed(turns) if t["speaker"] == "interviewer"), None)
             state["repeat_turn"] = (
-                {"text": previous["text"], "metadata": previous["metadata"], "delivery": previous["delivery"]}
+                {
+                    "text": previous["text"].removeprefix(INTRODUCTION + " "),
+                    "metadata": previous["metadata"],
+                    "delivery": previous["delivery"],
+                }
                 if previous
                 else None
             )
@@ -223,7 +238,7 @@ class VoiceSession:
             required = unanswered[0] if unanswered else None
             fixed = None
             if replay:
-                fixed = replay["text"]
+                fixed = replay["text"].removeprefix(INTRODUCTION + " ") if repeat else replay["text"]
                 fixed_action = LiveAction(
                     action=replay["metadata"].get("action", "ask"),
                     objective_id=objective,
@@ -234,7 +249,7 @@ class VoiceSession:
                 and required.verbatim
                 and (not turns or remaining <= sum(q.expected_seconds for q in unanswered))
             ):
-                fixed = required.text
+                fixed = f"{INTRODUCTION} {required.text.strip()}" if not turns else required.text
                 fixed_action = LiveAction(
                     action="ask", objective_id=objective, required_question_id=required.id
                 )
@@ -243,16 +258,28 @@ class VoiceSession:
             await self.send({"type": "response", "generation": generation, "state": "thinking"}, generation)
             self.phrases = {}
             queue = asyncio.Queue(maxsize=4)
-            advisory = await self.store.one(
-                "SELECT result FROM analysis_results WHERE attempt_id=%s ORDER BY created_at DESC LIMIT 1",
-                (self.attempt_id,),
+            advisory = (
+                await self.store.one(
+                    """SELECT r.result FROM analysis_results r JOIN turns t ON t.id=r.source_turn_id
+                    AND t.attempt_id=r.attempt_id
+                    WHERE r.attempt_id=%s ORDER BY t.sequence DESC,r.created_at DESC LIMIT 1""",
+                    (self.attempt_id,),
+                )
+                if self.settings.analyst_enabled
+                else None
             )
             analysis = advisory["result"] if advisory else None
             if analysis and (
-                analysis["revision"] != attempt["revision"]
+                analysis["attempt_id"] != self.attempt_id
                 or analysis["plan_version_id"] != attempt["plan_version_id"]
             ):
-                analysis = {**analysis, "suggested_probe": None}
+                analysis = None
+            if analysis and (
+                analysis["revision"] != attempt["revision"]
+                or not last_candidate
+                or analysis["source_turn_id"] != last_candidate["id"]
+            ):
+                analysis = {**analysis, "suggested_probe": None, "open_questions": [], "historical": True}
             messages = live_context(attempt, turns, state, analysis)
             await self.metric("response_context_ms", (time.monotonic() - started) * 1000)
 
@@ -501,6 +528,7 @@ class VoiceSession:
                         "id": t["id"],
                         "speaker": t["speaker"],
                         "text": t["text"] if t["speaker"] == "candidate" else t["heard_text"],
+                        "uncertain": t.get("metadata", {}).get("uncertain", False),
                     }
                     for t in await self.store.transcript(self.attempt_id)
                 ],
@@ -529,6 +557,7 @@ class VoiceSession:
             if any(
                 e.turn_id not in by_id
                 or by_id[e.turn_id]["speaker"] != "candidate"
+                or by_id[e.turn_id]["uncertain"]
                 or e.quote not in by_id[e.turn_id]["text"]
                 for e in result.evidence
             ):

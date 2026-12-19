@@ -19,10 +19,13 @@ class InterviewState(TypedDict):
     remaining_seconds: float
     required_question_id: str | None
     permitted_actions: list[str]
+    probe_budget_remaining: int
 
 
 def boundaries(state):
     actions = ["ask", "clarify", "probe", "move_on", "wait", "repeat", "finish"]
+    if state.get("probe_budget_remaining", 1) <= 0:
+        actions.remove("probe")
     if state["remaining_seconds"] <= 0:
         actions = ["finish"]
     return {"permitted_actions": actions}
@@ -36,7 +39,22 @@ def make_controller(checkpointer):
     return graph.compile(checkpointer=checkpointer)
 
 
+CLOSING = "Thank you for your time. That concludes our interview."
+INTRODUCTION = "Hi, I'm Rin. Take a moment to think whenever you need."
+
+
 LIVE_POLICY = """You conduct a first-round technical interview in English. Ask ONE brief question at a time.
+Use the frozen level and rubric anchors to set the bar: concrete plain-language situations for juniors, justified trade-offs for seniors.
+Consider distinct aspects WITHIN each competency, not just competency IDs. Track demonstrated, unresolved, declined and unexplored knowledge.
+Choose questions for new evidence. follow_up_depth is the maximum useful investment in one line, not a target to fill or a limit on a whole competency.
+At that depth or diminishing returns, use move_on to another aspect, even with the SAME objective_id; an unresolved weakness may remain unresolved.
+Respect probe_budget_remaining: at zero select a new aspect with move_on or ask, not another probe.
+Use the heard objective_history and answered_probes to notice repetition. Repeats, clarification and interrupted questions do not spend probe depth.
+After unfamiliarity or a pass, stop that line. Don't close while other worthwhile aspects remain unless the candidate wants to end.
+Interpret continuations and corrections as a whole; check a proposed failure's premise against the latest account before asking it.
+An opening may briefly introduce Rin once. Use brief transitions; acknowledgment is optional, never a recurring prefix.
+Use remaining_seconds as the only time reference. Never claim time expired while it remains; required-item completion does not imply competency coverage.
+Close neutrally. Don't claim explored trade-offs or complete coverage without candidate evidence, or give an assessment aloud.
 Listen to the latest answer and adapt. Recognise a strong answer that already covers multiple skills; don't repeat a solved probe.
 Your spoken turn has a single purpose. For a vague answer, request a concrete example without naming a solution.
 Probe a specific unresolved claim, ask for an example or change one constraint. Credit corrections; distinguish independent guarantees.
@@ -66,6 +84,50 @@ Choose finish when further probing adds little and required items are addressed;
 """
 
 
+def question_progress(plan, turns):
+    questions, seen = [], set()
+    probes = {c.id: 0 for c in plan.competencies}
+    run, last_objective = 0, None
+    for index, turn in enumerate(turns):
+        if turn["speaker"] != "interviewer" or not turn["heard_text"]:
+            continue
+        answers = []
+        for following in turns[index + 1 :]:
+            if following["speaker"] == "interviewer" and following["heard_text"]:
+                break
+            if following["speaker"] == "candidate" and following["text"]:
+                answers.append(following)
+        metadata = turn.get("metadata", {})
+        objective = metadata.get("objective_id")
+        text = turn["heard_text"]
+        identity = (objective, " ".join(text.split()).casefold())
+        if (
+            metadata.get("action") in {"ask", "probe", "move_on"}
+            and turn.get("delivery") == "delivered"
+            and any(not a.get("metadata", {}).get("uncertain", False) for a in answers)
+            and identity not in seen
+        ):
+            if metadata["action"] == "probe" and objective in probes:
+                probes[objective] += 1
+                run = run + 1 if last_objective == objective else 1
+            else:
+                run = 0
+            last_objective = objective
+            seen.add(identity)
+        questions.append(
+            {
+                "turn_id": turn["id"],
+                "action": metadata.get("action"),
+                "objective_id": objective,
+                "delivery": turn.get("delivery"),
+                "heard_text": text[:300],
+                "excerpt": len(text) > 300,
+                "answered_by": [a["id"] for a in answers],
+            }
+        )
+    return questions, probes, {"objective_id": last_objective, "count": run}
+
+
 def live_context(attempt, turns, state, analysis=None):
     plan = Plan.model_validate(attempt["plan"])
     # The full transcript is durable. The live prompt keeps recent detail and
@@ -84,36 +146,40 @@ def live_context(attempt, turns, state, analysis=None):
             )
     recent = history[-8:]
     older = [{**t, "text": t["text"][:300], "excerpt": True} for t in history[:-8][-12:]]
+    questions, probes, probe_run = question_progress(plan, turns)
     context = {
         "role": plan.role,
         "level": plan.level,
         "job_context": plan.context,
-        "competencies": [
-            {"id": c.id, "name": c.name, "expectation": c.expectation} for c in plan.competencies
-        ],
+        "competencies": [c.model_dump() for c in plan.competencies],
         "tone": plan.tone,
         "difficulty": plan.difficulty,
         "guidance": plan.guidance,
         "follow_up_depth": plan.follow_up_depth,
         "qualifications": plan.qualifications,
         "required_topics": [q.model_dump() for q in plan.questions],
-        "state": state,
+        "state": {
+            **{key: value for key, value in state.items() if key != "covered_questions"},
+            "covered_question_ids": state.get("covered_questions", []),
+        },
+        "phase": "conversation" if questions else "opening",
+        "answered_probes": probes,
         "older_excerpts": older,
         "recent_transcript": recent,
-        "objective_history": [
-            {
-                "turn_id": t["id"],
-                "action": t.get("metadata", {}).get("action"),
-                "objective_id": t.get("metadata", {}).get("objective_id"),
-                "delivery": t.get("delivery"),
-            }
-            for t in turns
-            if t["speaker"] == "interviewer"
-        ][-12:],
+        "objective_history": questions[-12:],
     }
     if analysis:
         context["advisory_analysis"] = analysis
     policy = LIVE_POLICY
+    if state.get("probe_budget_remaining") == 0 and probe_run["count"]:
+        policy += """\nThe current run of technical probes has reached the configured depth.
+This is a transition point, NOT a reason to finish: identifying one weakness is not the goal of the interview.
+The rubric anchors describe the breadth to explore, not early rating cutoffs. Consider which distinct aspects of the
+expectation and anchors have not yet been discussed. With time remaining, ask about one of those using move_on or ask;
+keep the same objective_id when appropriate. Do not close merely because this line cannot yield more evidence.
+Finish only if the candidate requests an end or passes the remaining areas, or the relevant aspects have already been explored.
+A request to think, repeat or clarify takes priority: do not advance while the candidate's answer is unfinished.
+"""
     if history and history[-1]["speaker"] == "candidate" and history[-1]["uncertain"]:
         policy += """\nThe latest candidate transcript is flagged UNCONFIRMED by the recognition layer.
 Your next turn must clarify their wording: ask them to restate or explain what they said.
@@ -149,6 +215,7 @@ async def action_stream(models, messages, state, plan, *, provider="groq", on_to
                     action = LiveAction.model_validate(parse_json(encoded_header.strip()))
                 except ValueError:
                     raise ProviderError("invalid_action_header") from None
+                action.objective_id = action.objective_id or state.get("objective_id")
                 if action.action not in state["permitted_actions"] or (
                     action.objective_id and action.objective_id not in {c.id for c in plan.competencies}
                 ):
@@ -179,6 +246,9 @@ async def action_stream(models, messages, state, plan, *, provider="groq", on_to
                     yield "phrase", repeated["text"]
                     return
                 yield "action", action
+                if action.action == "finish":
+                    yield "phrase", CLOSING
+                    return
                 verbatim = next(
                     (q for q in plan.questions if q.id == action.required_question_id and q.verbatim), None
                 )

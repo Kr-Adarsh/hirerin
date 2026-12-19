@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from backend.controller import action_stream
+from backend.controller import CLOSING, action_stream
 from backend.providers import ProviderError
 from backend.seed import example_plan
 
@@ -14,6 +14,22 @@ class Stream:
     async def stream(self, messages, provider="groq"):
         for index in range(0, len(self.output), 3):
             yield self.output[index : index + 3]
+
+
+async def test_finish_uses_neutral_closing_and_closes_stream_before_unverified_claims():
+    closed = []
+
+    class Provider:
+        async def stream(self, messages, provider="groq"):
+            try:
+                yield '{"action":"finish","objective_id":"reliable-writes"}'
+                raise AssertionError("The unsupported model closing must not be consumed")
+            finally:
+                closed.append(True)
+
+    events = [e async for e in action_stream(Provider(), [], state(["checkout-retry"]), example_plan())]
+    assert [v for k, v in events if k == "phrase"] == [CLOSING]
+    assert closed == [True]
 
 
 def state(covered=None):
@@ -113,6 +129,17 @@ async def test_first_token_timing_is_recorded_once_per_model_request():
         async for event in action_stream(Stream(output), [], state(), example_plan(), on_token=first_token)
     ]
     assert len(calls) == 1
+
+
+async def test_omitted_objective_resolves_to_current_objective_for_progress_tracking():
+    context = {**state(), "objective_id": "reliable-writes"}
+    events = [
+        event
+        async for event in action_stream(
+            Stream('{"action":"probe"}\nWhat happens on retry?'), [], context, example_plan()
+        )
+    ]
+    assert events[0][1].objective_id == "reliable-writes"
 
 
 async def test_selected_verbatim_question_uses_frozen_text_instead_of_model_paraphrase():
