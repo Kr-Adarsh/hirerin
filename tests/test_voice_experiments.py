@@ -107,6 +107,48 @@ def fake_events(directory):
     )
 
 
+async def test_explicit_campaign_plan_and_duration_keep_original_ledger(tmp_path):
+    external = prepare(tmp_path / "source")
+
+    async def process(command, cwd, env, directory):
+        assert command[command.index("--seconds") + 1] == "210"
+        fake_events(directory)
+        return 0, False
+
+    with Ledger(tmp_path / "runs") as ledger:
+        freeze(ledger, external)
+        original = dict(ledger.state["frozen"]["plans"])
+        ledger.state["frozen"]["plans"]["numeric"] = "frozen-v2-digest"
+        runner = Runner(ledger, FakeRecruiter(), {}, interviewee=external, process=process)
+        slot = await runner.launch(
+            "numeric-strong", "submission", "strong", "http://local/i/test", plan_name="numeric", seconds=210
+        )
+        assert slot["valid"] and slot["plan_hash"] == "frozen-v2-digest"
+        assert ledger.state["launch_count"] == 1
+        assert all(ledger.state["frozen"]["plans"][k] == v for k, v in original.items())
+
+
+async def test_campaign_candidate_process_does_not_inherit_api_credentials(monkeypatch, tmp_path):
+    from tests import submission_validation
+
+    async def process(command, cwd, env, directory):
+        assert env == {"PATH": "/usr/bin", "RIN_TARGET_URL": "http://local/i/synthetic"}
+        return 0, False
+
+    monkeypatch.setattr(submission_validation, "bounded_process", process)
+    assert await submission_validation.trusted_process(
+        ["candidate"],
+        tmp_path,
+        {
+            "PATH": "/usr/bin",
+            "RIN_TARGET_URL": "http://local/i/synthetic",
+            "GROQ_API_KEY": "secret",
+            "JWT_SECRET": "secret",
+        },
+        tmp_path,
+    ) == (0, False)
+
+
 @pytest.mark.asyncio
 async def test_concurrency_two_resume_and_explicit_rerun(tmp_path):
     external = prepare(tmp_path)

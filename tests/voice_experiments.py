@@ -359,11 +359,12 @@ class Runner:
         self.ledger, self.recruiter, self.metadata = ledger, recruiter, metadata
         self.interviewee, self.process = interviewee, process
 
-    async def launch(self, alias, phase, persona, target):
+    async def launch(self, alias, phase, persona, target, *, plan_name=None, seconds=240):
         slot = self.ledger.reserve(alias, phase, persona, self.metadata)
         directory = self.ledger.directory / alias
         directory.mkdir(mode=0o700)
         frozen = self.ledger.state["frozen"]
+        plan_name = plan_name or ("heldout" if persona == HELDOUT else "main")
         slot.update(
             {
                 "persona_hash": frozen["personas"].get(persona),
@@ -371,7 +372,7 @@ class Runner:
                     (self.ledger.directory / "frozen" / f"{persona}.md").read_text().strip().encode()
                 ),
                 "catalog_hash": frozen.get("catalog_hash"),
-                "plan_hash": frozen["plans"]["heldout" if persona == HELDOUT else "main"],
+                "plan_hash": frozen["plans"][plan_name],
             }
         )
         self.ledger.save()
@@ -394,7 +395,7 @@ class Runner:
                 "--persona",
                 str(self.ledger.directory / "frozen" / f"{persona}.md"),
                 "--seconds",
-                "240",
+                str(seconds),
                 "--max-turns",
                 "0",
                 "--save-audio",
