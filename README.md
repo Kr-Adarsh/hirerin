@@ -1,20 +1,29 @@
-# hirerin
+# Hirerin
 
-An AI voice interviewer for first-round technical screens. A recruiter sets the criteria, shares one link and reviews an assessment grounded in candidate statements. Candidates join without an account.
+An AI voice interviewer for first-round technical screens. Set the bar, share a link, then review what the candidate actually demonstrated.
 
-The first priority is an attentive conversation: adaptive follow-ups, corrections, interruption, honest recovery and evidence a person can inspect. English is the only supported language in this release. Interview caps can be set up to 30 minutes.
+> **Candidate:** “I'd check whether the order exists before charging.”
+> **Rin:** “Suppose two requests both finish that check before either writes. What happens?”
+> **Candidate:** “Right, that check alone isn't enough. I'd enforce a unique order key in the database.”
 
-> “I'd check whether the order exists before charging.”
->
-> “Suppose two requests both finish that check before either writes. What happens?”
->
-> “Right, that check alone isn't enough…”
+That correction should count. It should also leave a question open: what happens if the payment provider charged the card but the server lost the result?
 
-That synthetic correction case runs through the harness. The report preserves the original answer, credits the correction and leaves untested guarantees open. Try `/sample` for an inspectable example, or `/architecture` to follow one interview from speech to evidence.
+Hirerin keeps both statements, separates demonstrated knowledge from missing evidence, and lets the reviewer jump from a claim to its exact transcript quote. This example is synthetic; hiring decisions stay with a person.
 
-## Run locally
+![Synthetic assessment: a credited correction, an unresolved criterion and inspectable evidence](docs/images/report-review.png)
 
-Requires Python 3.12+, Node 24 and PostgreSQL 18. The optional isolated local database below avoids changing a system PostgreSQL installation.
+## Explore without API keys
+
+```bash
+npm ci --prefix frontend
+npm run dev --prefix frontend
+```
+
+Open [the synthetic report](http://localhost:3000/sample) or [the architecture walkthrough](http://localhost:3000/architecture). Both are public pages and work without starting an interview. The sample decision stays in your browser.
+
+## Run the full application
+
+Use Python 3.12+, Node 24 and PostgreSQL 18. The optional local database below is isolated from a system PostgreSQL installation.
 
 ```bash
 python3 -m venv .venv
@@ -22,91 +31,59 @@ python3 -m venv .venv
 npm ci --prefix frontend
 npm ci --prefix tests
 cp .env.example .env
+```
+
+In the ignored `.env`, set:
+
+- `DATABASE_URL=postgresql://hirerin:local-test-only@127.0.0.1:55432/hirerin`
+- `PUBLIC_ORIGIN=http://localhost:3000` and `COOKIE_SECURE=false` for local HTTP only.
+- A generated `JWT_SECRET` of at least 32 characters, plus your Gnani, Groq and Gemini credentials. The [configuration template](.env.example) lists the provider settings and limits. Never commit credentials.
+
+Generate a secret locally with `python3 -c 'import secrets; print(secrets.token_urlsafe(48))'`. Then start these in three terminals, database first:
+
+```bash
 node tests/postgres.mjs
 ```
 
-In `.env`, set `DATABASE_URL=postgresql://hirerin:local-test-only@127.0.0.1:55432/hirerin`, `PUBLIC_ORIGIN=http://localhost:3000`, `COOKIE_SECURE=false` and a generated JWT secret of at least 32 characters. Set the Gnani, Groq and Gemini credentials. Never commit `.env`.
-
 ```bash
-# Generate locally and paste into the ignored .env; never share the result.
-python3 -c 'import secrets; print(secrets.token_urlsafe(48))'
-```
-
-Start the API and frontend in separate terminals:
-
-```bash
-.venv/bin/uvicorn backend.app:app --host 127.0.0.1 --port 8100 --no-access-log
+LOCAL_DEVELOPMENT_LOGIN=true .venv/bin/uvicorn backend.app:app --host 127.0.0.1 --port 8100
 ```
 
 ```bash
-cd frontend
-npm run dev
+npm run dev --prefix frontend
 ```
 
-Open [localhost:3000](http://localhost:3000). PostgreSQL migrations and LangGraph checkpoint tables are applied on API startup under a migration lock. Restarting the API preserves plans, committed answers, deadlines and pending evaluations.
+Open [localhost:3000](http://localhost:3000). Development sign-in works only on the permitted localhost origins. Google sign-in instead needs an OAuth web client with the callback `http://localhost:3000/api/auth/callback`. Production Compose disables development sign-in and requires HTTPS cookies.
 
-Google OAuth uses `openid email profile` and the callback `http://localhost:3000/api/auth/callback`. Configure an external Google OAuth web client and its authorized redirect URI. Signed-in users immediately have the recruiter workspace. No invitations or application-level approval are required. The application's JWT session is distinct from Google's ID token.
+Migrations and LangGraph tables are applied under a lock on API startup. Restarting preserves published plans, committed answers, original deadlines and queued evaluations. Stop with Ctrl+C; the local PostgreSQL data is persistent.
 
-For private local development only, `LOCAL_DEVELOPMENT_LOGIN=true` enables a clearly labelled development sign-in. It is refused outside the localhost development origins and forced off by the production Compose configuration. It must never be enabled on a public preview.
+## Try one interview
 
-## Use the product
+1. Create a blank draft or choose the explicit backend example. Review criteria, five rating descriptions, weights and required questions. Optional Auto Configure accepts instructions and a text-based PDF, DOCX or TXT; proposals and refinements change nothing until selected and applied.
+2. Save, review, then publish that exact revision. The published interview is read-only; Duplicate creates a fresh draft with settings only. Existing attempts and reports keep their frozen rubric.
+3. Open the link in a separate browser context. Consent and check the microphone and speakers. Speak, pause, correct yourself and interrupt. Refresh resumes the private attempt without resetting its clock.
+4. Finish and open the recruiter's report. Inspect coverage, follow a quote, and record a separate human decision. Incomplete assessment has no final score; historical rubrics retain their original labels.
 
-1. Sign in and create a blank interview, or choose the backend example explicitly. Edit criteria, five rating descriptions and relative weights. Auto Configure accepts instructions, job text or a text-based PDF/DOCX/TXT; review a proposal, refine it and apply selected changes. Manual questions, qualifications and weights stay unless you accept their replacement.
-2. Save and review the draft, then publish that exact revision. Published interviews are read-only; duplicate settings to make changes with a fresh link. Existing attempts retain their original plan and rubric.
-3. Open the candidate link in a separate browser context. Consent, check the microphone and speakers, then start. Refresh offers the same private attempt and never resets its clock.
-4. Speak, interrupt, correct yourself and finish. The receipt confirms saved committed answers while evaluation continues.
-5. Open the attempt as its recruiter. New rubrics show a weighted score only with full assessment coverage; otherwise they show coverage, earned points and unresolved criteria. Legacy reports retain their original labels. Expand evidence, jump from quotes to original turns and record a separate human decision.
+## Verify the implementation
 
-The landing page, `/architecture`, `/sample` and `/privacy` are public. The sample is explicitly synthetic. A share link grants no recruiter or report access.
-
-## Verify
-
-Default tests are offline and use an isolated `hirerin_test` PostgreSQL database. **The test fixture resets that database's public schema.** Never point `TEST_DATABASE_URL` at application or production data.
+Default tests are offline. They reset only the dedicated `hirerin_test` database; never point `TEST_DATABASE_URL` at application or production data.
 
 ```bash
-.venv/bin/python -m pytest -q tests
+.venv/bin/python -m pytest -q
 .venv/bin/ruff check backend tests
-cd frontend
-npm run typecheck
-npm run build
-```
-
-With the local preview running and a Chrome installation available:
-
-```bash
+npm run typecheck --prefix frontend
+npm run build --prefix frontend
 .venv/bin/python -m tests.browser_smoke
 ```
 
-Live provider checks are explicit, bounded and use synthetic content:
+The browser smoke requires the local app and Chrome, uses synthetic setup data, and starts no paid interview. Live provider checks require explicit `HIRERIN_LIVE=1`; the reusable voice campaign has a durable launch ledger. Failed starts count. Do not reset the ledger or raise provider limits to obtain a passing result. Audio experiments and private reports are excluded from Git.
 
-```bash
-HIRERIN_LIVE=1 .venv/bin/python -m tests.live_probe
-HIRERIN_LIVE=1 .venv/bin/python -m tests.live_interview
-HIRERIN_LIVE=1 .venv/bin/python -m tests.live_quality
-HIRERIN_LIVE=1 .venv/bin/python -m tests.live_concurrency
-```
+## Why these boundaries matter
 
-Run live checks separately. The text harness paces cases across quota windows; use `QUALITY_CASES=pause,uncertain_stt,injection` for a bounded subset. A quota or protocol rejection fails the run.
+The [engineering walkthrough](docs/architecture.md) follows a turn through acoustic and semantic completion, streaming speech, interruption, recovery and audited scoring. The [public architecture page](http://localhost:3000/architecture) keeps the visual overview short, including the proposed path to 10,000 concurrent interviews.
 
-Additional offline checks: `.venv/bin/python -m pytest -q -s tests/benchmark.py` compares simulated one/five sessions; `.venv/bin/python -m tests.process_recovery` kills/restarts an isolated test API through a browser connection.
+FastAPI owns audio and cancellation; LangGraph runs at turn boundaries. PostgreSQL owns committed evidence. Only the live interviewer speaks. The optional analyst remains off and experimental. Provider quotas, STT/TTS capacity and attempt ownership are separate limits, not interchangeable counts.
 
-The browser interview test injects synthetic speech into the actual AudioWorklet path. It exercises the speech services but does not replace a microphone and headphone check. Generated results and screenshots are excluded from Git.
+English is currently supported. The application runs one API process; synthetic isolation checks are not a production-capacity claim. Generated assessments can still overinterpret incomplete answers, so inspect their cited evidence. Human listening, external Google sign-in, HTTPS/WebSockets and provider retention policies remain release checks. Raw candidate audio is not retained; attempt records expire after 30 days or earlier recruiter deletion.
 
-## Engineering boundaries
-
-- FastAPI owns sockets, audio, VAD, cancellation and playback. Audio never enters LangGraph.
-- One controller writes interview progression. Background analysis is advisory, disabled by default and versioned by source turn and plan.
-- PostgreSQL committed turns are authoritative; graph checkpoints do not replace the application record. Candidate requests and evaluation jobs are deduplicated.
-- Only confirmed candidate text can support an assessment. Quotations are checked against stored turns; a separate model audit checks whether claims follow from the evidence.
-- Model, STT, TTS and active-session limits are separate. Multiple authorized keys can be configured with explicit quota-pool identities; keys in one pool do not multiply capacity. Budget ledgers do not observe other applications using the same provider account. Keep other workloads accounted for during live measurements.
-- No raw candidate audio is retained. Attempt transcripts, reports, diagnostics and checkpoints expire after 30 days from creation, or earlier recruiter deletion. A background sweep runs every five seconds. Interrupted deletion is retried after restart.
-
-See [architecture](docs/architecture.md) for the design and recovery model. Docker Compose and Caddy configuration are included for HTTPS deployment.
-
-## Current limitations
-
-English is the only supported language. Background analysis is disabled by default. Current synthetic concurrency checks demonstrate isolated histories and recoverable reports, with remaining speech-recognition and model-output failures. These checks do not establish production capacity.
-
-Before public use, verify HTTPS audio, Google sign-in and the configured providers' data-retention policies.
-
-No screen monitoring, webcam analysis, resume parsing, coding IDE, calendars or cheating scores are included.
+Docker Compose and Caddy configuration are included for a future HTTPS deployment. A public deployment and demo recording are separate release steps; no live URL or production benchmark is claimed here.
