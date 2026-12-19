@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
@@ -197,12 +198,15 @@ class Models:
                 "UPDATE quota_reservations SET tokens=%s WHERE id=%s", (total, reservation)
             )
 
-    async def stream(self, messages, provider="groq"):
+    async def stream(self, messages, provider="groq", metric=None):
         # GPT-OSS's completion limit includes reasoning. A speech-sized limit can
         # exhaust its budget before it produces even the action header.
         output_limit = 1024 if provider == "groq" and "gpt-oss" in self.settings.groq_model else 384
         estimated = max(1, len(json.dumps(messages)) // 3) + output_limit
+        slot_started = time.perf_counter()
         async with self.slot(provider, estimated) as (pool, key, reservation):
+            if metric:
+                await metric(f"{provider}_slot_wait_ms", (time.perf_counter() - slot_started) * 1000)
             if provider == "groq":
                 url = "https://api.groq.com/openai/v1/chat/completions"
                 headers = {"Authorization": "Bearer " + key}
@@ -222,7 +226,13 @@ class Models:
                 headers = {"x-goog-api-key": key}
                 body = self._gemini_body(messages, 384)
             try:
+                first_content = False
+                http_started = time.perf_counter()
                 async with self.client.stream("POST", url, json=body, headers=headers) as response:
+                    if metric:
+                        await metric(
+                            f"{provider}_http_headers_ms", (time.perf_counter() - http_started) * 1000
+                        )
                     await self._check(response, pool)
                     async for line in response.aiter_lines():
                         if not line.startswith("data:"):
@@ -238,6 +248,12 @@ class Models:
                             if choices:
                                 delta = choices[0].get("delta", {}).get("content")
                                 if delta:
+                                    if metric and not first_content:
+                                        first_content = True
+                                        await metric(
+                                            f"{provider}_first_content_ms",
+                                            (time.perf_counter() - http_started) * 1000,
+                                        )
                                     yield delta
                                 if choices[0].get("finish_reason") in ("length", "content_filter"):
                                     raise ProviderError("incomplete_generation")
@@ -247,6 +263,12 @@ class Models:
                             for candidate in event.get("candidates", []):
                                 for part in candidate.get("content", {}).get("parts", []):
                                     if part.get("text") and not part.get("thought"):
+                                        if metric and not first_content:
+                                            first_content = True
+                                            await metric(
+                                                f"{provider}_first_content_ms",
+                                                (time.perf_counter() - http_started) * 1000,
+                                            )
                                         yield part["text"]
                                 if candidate.get("finishReason") not in (None, "STOP"):
                                     raise ProviderError("incomplete_generation")

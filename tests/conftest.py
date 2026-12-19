@@ -49,7 +49,7 @@ class FakeModels:
     async def close(self):
         pass
 
-    async def stream(self, messages, provider="groq"):
+    async def stream(self, messages, provider="groq", metric=None):
         self.calls.append(messages)
         context = json.loads(messages[-1]["content"])
         latest = next(

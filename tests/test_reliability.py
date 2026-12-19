@@ -256,7 +256,7 @@ def test_interrupted_closing_followed_by_spoken_repeat_never_reopens_questions(c
     attempt = consent(client, share)
     calls = []
 
-    async def closing(messages, provider="groq"):
+    async def closing(messages, provider="groq", metric=None):
         calls.append(True)
         yield '{"action":"finish","objective_id":"reliable-writes"}\nThank you for your time. Your interview is complete.'
 

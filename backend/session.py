@@ -100,6 +100,7 @@ class VoiceSession:
             return
         if len(text) > self.settings.max_answer_chars:
             raise ProviderError("answer_too_long", "Please split this answer into shorter parts.")
+        request_id = request_id or metadata.get("input_request_id")
         if request_id:
             existing = await self.store.one(
                 "SELECT id,text FROM turns WHERE attempt_id=%s AND request_id=%s",
@@ -125,7 +126,7 @@ class VoiceSession:
         if created:
             self.last_answer_mono = time.monotonic()
             await self.mark_addressed(attempt)
-            if self.settings.analyst_enabled and not self.ending:
+            if self.settings.analyst_enabled and not self.ending and not self.closed:
                 task = asyncio.create_task(self.analyze(turn))
                 self.analyses.add(task)
                 task.add_done_callback(self.analyses.discard)
@@ -158,6 +159,10 @@ class VoiceSession:
             )
 
     async def launch_response(self, repeat=False):
+        if self.closed:
+            return
+        if not repeat and self.input and getattr(self.input, "busy", False):
+            return
         if self.response and not self.response.done():
             return
         self.generation += 1
@@ -188,7 +193,10 @@ class VoiceSession:
                 "required_question_id": unanswered[0].id if unanswered else None,
                 "permitted_actions": [],
             }
+            await self.metric("response_load_ms", (time.monotonic() - started) * 1000)
+            graph_started = time.monotonic()
             state = await self.graph.ainvoke(state, {"configurable": {"thread_id": self.attempt_id}})
+            await self.metric("response_graph_ms", (time.monotonic() - graph_started) * 1000)
             previous = next((t for t in reversed(turns) if t["speaker"] == "interviewer"), None)
             state["repeat_turn"] = (
                 {"text": previous["text"], "metadata": previous["metadata"], "delivery": previous["delivery"]}
@@ -246,6 +254,7 @@ class VoiceSession:
             ):
                 analysis = {**analysis, "suggested_probe": None}
             messages = live_context(attempt, turns, state, analysis)
+            await self.metric("response_context_ms", (time.monotonic() - started) * 1000)
 
             async def produce():
                 try:
@@ -258,23 +267,48 @@ class VoiceSession:
                         async def first_token():
                             await self.metric("model_first_token_ms", (time.monotonic() - started) * 1000)
 
+                        async def generate(provider):
+                            nonlocal spoken
+                            # Bound silence before any speakable phrase, including
+                            # a stream that keeps sending metadata or a partial header.
+                            async with asyncio.timeout(min(5, self.settings.model_timeout)) as deadline:
+                                async with contextlib.aclosing(
+                                    action_stream(
+                                        self.models,
+                                        messages,
+                                        state,
+                                        plan,
+                                        provider=provider,
+                                        on_token=first_token,
+                                        metric=self.metric,
+                                    )
+                                ) as stream:
+                                    async for kind, value in stream:
+                                        if kind == "phrase":
+                                            spoken = True
+                                            deadline.reschedule(None)
+                                        await queue.put((kind, value))
+
                         try:
-                            async for kind, value in action_stream(
-                                self.models, messages, state, plan, on_token=first_token
-                            ):
-                                if kind == "phrase":
-                                    spoken = True
-                                await queue.put((kind, value))
-                        except ProviderError as exc:
+                            await generate("groq")
+                        except (ProviderError, TimeoutError) as failure:
+                            exc = (
+                                failure
+                                if isinstance(failure, ProviderError)
+                                else ProviderError("live_first_phrase_timeout")
+                            )
+                            if isinstance(failure, TimeoutError):
+                                await self.metric("live_first_phrase_timeout", 1)
                             if spoken or not any(p.startswith("gemini:") for p in self.models.pools):
-                                raise
+                                raise exc
                             await self.metric("live_model_fallback", 1)
                             log.warning("live_model_fallback code=%s", exc.code)
                             # Fallback is allowed only before any phrase has entered playback.
-                            async for item in action_stream(
-                                self.models, messages, state, plan, provider="gemini", on_token=first_token
-                            ):
-                                await queue.put(item)
+                            try:
+                                await generate("gemini")
+                            except TimeoutError:
+                                await self.metric("live_first_phrase_timeout", 1)
+                                raise ProviderError("live_first_phrase_timeout") from None
                     await queue.put(("end", None))
                 except ProviderError as exc:
                     await queue.put(("error", exc))
@@ -287,98 +321,107 @@ class VoiceSession:
             producer = asyncio.create_task(produce())
             accumulated, action, question, audio_seconds, audio_start = "", None, None, 0, None
             try:
-                while True:
-                    kind, value = await queue.get()
-                    if generation != self.generation or self.closed:
-                        return
-                    if kind == "error":
-                        raise value
-                    if kind == "end":
-                        break
-                    if kind == "action":
-                        action = value
-                        self.current_action = action
-                        if action.objective_id:
-                            await self.store.execute(
-                                "UPDATE attempts SET current_objective=%s WHERE id=%s AND owner_id=%s",
-                                (action.objective_id, self.attempt_id, self.owner),
-                            )
-                        if action.covered_question_ids:
-                            covered = list(
-                                dict.fromkeys(attempt["covered_questions"] + action.covered_question_ids)
-                            )
-                            await self.store.execute(
-                                "UPDATE attempts SET covered_questions=%s WHERE id=%s AND owner_id=%s",
-                                (Jsonb(covered), self.attempt_id, self.owner),
-                            )
-                        continue
-                    if generation != self.generation or self.closed:
-                        return
-                    if not action:
-                        raise ProviderError("missing_action")
-                    if not question:
-                        await self.metric(
-                            "fixed_prompt_ready_ms" if fixed else "model_first_phrase_ms",
-                            (time.monotonic() - started) * 1000,
-                        )
-                    accumulated = (accumulated + " " + value).strip()
-                    if len(accumulated) > 2000:
-                        raise ProviderError("response_too_long")
-                    question = await self.store.save_question(
-                        self.attempt_id,
-                        self.owner,
-                        f"response:{generation}:{identifier()}" if not question else question["request_id"],
-                        accumulated,
-                        generation,
-                        {
-                            "action": action.action,
-                            "objective_id": action.objective_id,
-                            "required_question_id": action.required_question_id,
-                        },
-                    )
-                    if not question:
-                        return
-                    self.turn = question
-                    phrase_id = identifier()
-                    self.phrases[phrase_id] = (question["id"], len(accumulated), generation)
-                    await self.send(
-                        {
-                            "type": "phrase",
-                            "generation": generation,
-                            "turn_id": question["id"],
-                            "phrase_id": phrase_id,
-                            "text": value,
-                            "question": accumulated,
-                        },
-                        generation,
-                    )
-                    async for pcm in self.speech.stream(value, self.metric):
-                        if audio_start is None:
-                            audio_start = time.monotonic()
-                            if self.last_answer_mono:
-                                await self.metric(
-                                    "answer_to_first_audio_sent_ms",
-                                    (audio_start - self.last_answer_mono) * 1000,
+                connection = (
+                    self.speech.connection(self.metric)
+                    if hasattr(self.speech, "connection")
+                    else contextlib.nullcontext(self.speech)
+                )
+                async with connection as speech:
+                    while True:
+                        kind, value = await queue.get()
+                        if generation != self.generation or self.closed:
+                            return
+                        if kind == "error":
+                            raise value
+                        if kind == "end":
+                            break
+                        if kind == "action":
+                            action = value
+                            self.current_action = action
+                            if action.objective_id:
+                                await self.store.execute(
+                                    "UPDATE attempts SET current_objective=%s WHERE id=%s AND owner_id=%s",
+                                    (action.objective_id, self.attempt_id, self.owner),
                                 )
-                        # Send at most half a second ahead of playback.
-                        ahead = audio_seconds - (time.monotonic() - audio_start) - 0.5
-                        if ahead > 0:
-                            await asyncio.sleep(ahead)
-                        if not await self.send(
+                            if action.covered_question_ids:
+                                covered = list(
+                                    dict.fromkeys(attempt["covered_questions"] + action.covered_question_ids)
+                                )
+                                await self.store.execute(
+                                    "UPDATE attempts SET covered_questions=%s WHERE id=%s AND owner_id=%s",
+                                    (Jsonb(covered), self.attempt_id, self.owner),
+                                )
+                            continue
+                        if generation != self.generation or self.closed:
+                            return
+                        if not action:
+                            raise ProviderError("missing_action")
+                        if not question:
+                            await self.metric(
+                                "fixed_prompt_ready_ms" if fixed else "model_first_phrase_ms",
+                                (time.monotonic() - started) * 1000,
+                            )
+                        accumulated = (accumulated + " " + value).strip()
+                        if len(accumulated) > 2000:
+                            raise ProviderError("response_too_long")
+                        question = await self.store.save_question(
+                            self.attempt_id,
+                            self.owner,
+                            f"response:{generation}:{identifier()}"
+                            if not question
+                            else question["request_id"],
+                            accumulated,
+                            generation,
                             {
-                                "type": "audio",
+                                "action": action.action,
+                                "objective_id": action.objective_id,
+                                "required_question_id": action.required_question_id,
+                            },
+                        )
+                        if not question:
+                            return
+                        self.turn = question
+                        phrase_id = identifier()
+                        self.phrases[phrase_id] = (question["id"], len(accumulated), generation)
+                        await self.send(
+                            {
+                                "type": "phrase",
                                 "generation": generation,
+                                "turn_id": question["id"],
                                 "phrase_id": phrase_id,
-                                "sample_rate": getattr(self.speech, "sample_rate", 16000),
-                                "pcm": base64.b64encode(pcm).decode(),
+                                "text": value,
+                                "question": accumulated,
                             },
                             generation,
-                        ):
-                            return
-                        audio_seconds += len(pcm) / (2 * getattr(self.speech, "sample_rate", 16000))
-                    await self.send(
-                        {"type": "phrase_end", "generation": generation, "phrase_id": phrase_id}, generation
-                    )
+                        )
+                        async for pcm in speech.stream(value, self.metric):
+                            if audio_start is None:
+                                audio_start = time.monotonic()
+                                if self.last_answer_mono:
+                                    await self.metric(
+                                        "answer_to_first_audio_sent_ms",
+                                        (audio_start - self.last_answer_mono) * 1000,
+                                    )
+                            # Send at most half a second ahead of playback.
+                            ahead = audio_seconds - (time.monotonic() - audio_start) - 0.5
+                            if ahead > 0:
+                                await asyncio.sleep(ahead)
+                            if not await self.send(
+                                {
+                                    "type": "audio",
+                                    "generation": generation,
+                                    "phrase_id": phrase_id,
+                                    "sample_rate": getattr(self.speech, "sample_rate", 16000),
+                                    "pcm": base64.b64encode(pcm).decode(),
+                                },
+                                generation,
+                            ):
+                                return
+                            audio_seconds += len(pcm) / (2 * getattr(self.speech, "sample_rate", 16000))
+                        await self.send(
+                            {"type": "phrase_end", "generation": generation, "phrase_id": phrase_id},
+                            generation,
+                        )
                 if question:
                     await self.store.execute(
                         "UPDATE attempts SET response_state='generated' WHERE id=%s AND owner_id=%s",

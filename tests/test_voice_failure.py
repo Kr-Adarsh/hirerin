@@ -1,4 +1,6 @@
-from conftest import consent, heard, published, query
+import pytest
+from conftest import TextInput, answer, consent, heard, published, query
+from starlette.websockets import WebSocketDisconnect
 from test_reliability import socket
 
 from backend.providers import ProviderError
@@ -42,3 +44,39 @@ def test_partial_speech_failure_flushes_before_error_and_repeat_recovers(client,
     )
     assert turns[0] == {"delivery": "interrupted", "heard_text": ""}
     assert turns[1]["delivery"] == "delivered"
+
+
+def test_early_stt_failure_reports_error_and_reconnects_to_the_same_attempt(client, monkeypatch):
+    failed = False
+
+    class FailOnceInput(TextInput):
+        async def feed(self, pcm):
+            nonlocal failed
+            if not failed:
+                failed = True
+                raise ProviderError("stt_failed")
+            await super().feed(pcm)
+
+    monkeypatch.setattr("backend.session.SpeechInput", FailOnceInput)
+    _, share = published(client)
+    attempt = consent(client, share)
+    with socket(client, share) as ws:
+        heard(ws)
+        answer(ws, "The lost fragment.", "not-saved")
+        event = ws.receive_json()
+        assert event["type"] == "error" and event["code"] == "stt_failed" and event["retryable"]
+        with pytest.raises(WebSocketDisconnect) as error:
+            ws.receive_json()
+        assert error.value.code == 1011
+    with socket(client, share) as ws:
+        resumed = heard(ws)
+        assert any("checkout request" in e.get("text", "") for e in resumed)
+        answer(ws, "A unique database key.", "repeated-answer")
+        heard(ws)
+        ws.send_json({"type": "end"})
+        while ws.receive_json()["type"] != "completed":
+            pass
+    turns = query(
+        client, "SELECT text FROM turns WHERE attempt_id=%s AND speaker='candidate'", (attempt["id"],)
+    )
+    assert [row["text"] for row in turns] == ["A unique database key."]

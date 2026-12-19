@@ -123,10 +123,15 @@ Choose clarify; candidate confirmation is needed before substantive probing can 
     return [{"role": "system", "content": policy}, {"role": "user", "content": json.dumps(context)}]
 
 
-async def action_stream(models, messages, state, plan, *, provider="groq", on_token=None):
+async def action_stream(models, messages, state, plan, *, provider="groq", on_token=None, metric=None):
     header, pending, action = "", "", None
     first_chunk = True
-    async with aclosing(models.stream(messages, provider=provider)) as stream:
+    source = (
+        models.stream(messages, provider=provider, metric=metric)
+        if metric
+        else models.stream(messages, provider=provider)
+    )
+    async with aclosing(source) as stream:
         async for chunk in stream:
             if first_chunk and on_token:
                 await on_token()
@@ -203,9 +208,11 @@ def speech_boundary(text):
     # TTS starts a new prosody for each request. Prefer complete sentences and
     # never interpret a decimal point or an unfinished token as a boundary.
     for match in re.finditer(r"[.!?]+[\"’”']?(?=\s)", text):
+        if match.group().startswith(".."):
+            continue
         prefix = text[: match.start()]
         if text[match.start()] == "." and re.search(
-            r"(?:\b[A-Z]|\b(?:Mr|Ms|Dr|Prof|vs|etc)|e\.g|i\.e)$", prefix
+            r"(?:\b[A-Z]|(?i:\b(?:Mr|Mrs|Ms|Dr|Prof|vs|etc)|e\.g|i\.e|a\.m|p\.m))$", prefix
         ):
             continue
         return match.end()
