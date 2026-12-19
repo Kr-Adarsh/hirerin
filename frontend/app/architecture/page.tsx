@@ -23,7 +23,9 @@ export default function Architecture() {
             verify.
           </p>
           <div className={styles.archBadges}>
-            <span className="badge outline">Implementation in progress</span>
+            <span className="badge outline">
+              Local build · Release checks open
+            </span>
             <span className="badge outline">
               No concurrency claim beyond the measured checks below
             </span>
@@ -59,17 +61,20 @@ export default function Architecture() {
               <span className="eyebrow">01 Listen and commit</span>
               <h3>Save the answer first</h3>
               <p>
-                VAD ends the turn, STT finalises and the candidate’s answer is
-                committed before the next response starts.
+                Silero VAD and Smart Turn suggest an endpoint. On an acoustic
+                WAIT, a configurable 1.8-second total silence window allows
+                continued speech. Confirmed transcription is saved before the
+                interviewer interprets it.
               </p>
             </li>
             <li>
               <span className="eyebrow">02 Choose the next move</span>
               <h3>Reason over context</h3>
               <p>
-                The live model sees the latest answer, compact history and
-                active objectives. Code enforces ownership, persistence and
-                deadlines.
+                The existing interviewer sees the answer, frozen priorities and
+                conversation. It can keep listening silently or respond in the
+                same invocation. Completed answers need no extra classification
+                call. Code enforces ownership, persistence and deadlines.
               </p>
             </li>
             <li>
@@ -149,7 +154,11 @@ export default function Architecture() {
                 The evaluator rereads the full committed transcript against the
                 frozen rubric. Exact quotes are checked against candidate turns,
                 followed by a separate check that the evidence supports the
-                claims.
+                claims. New rubrics use ratings 0–4 with Python-owned weighted
+                scoring. Missing evidence stays unassessed: incomplete coverage
+                has no final score. Legacy reports keep their original labels.
+                Model judgment can still overinterpret an answer; human review
+                remains necessary.
               </p>
             </article>
             <article className="panel">

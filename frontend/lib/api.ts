@@ -1,3 +1,43 @@
+type ValidationIssue = { loc: (string | number)[]; msg: string };
+
+const fieldLabels: Record<string, string> = {
+  competencies: "Competency",
+  questions: "Required question",
+  duration_seconds: "Time cap",
+  expected_seconds: "Estimated seconds",
+  follow_up_depth: "Follow-up depth",
+  below: "0 · Demonstrably incorrect",
+  limited: "1 · Limited",
+  partial: "2 · Partial",
+  meets: "3 · Meets the bar",
+  exceeds: "4 · Exceeds the bar",
+  description: "Recruiter instructions",
+  job_description: "Job description",
+  competency_ids: "Mapped criteria",
+};
+
+export class FormValidationError extends Error {
+  constructor(public issues: ValidationIssue[]) {
+    super(
+      "Check these fields: " +
+        issues
+          .map(({ loc, msg }) => {
+            const field =
+              loc
+                .filter((part) => part !== "body" && part !== "current")
+                .map((part) =>
+                  typeof part === "number"
+                    ? String(part + 1)
+                    : fieldLabels[part] || part.replaceAll("_", " "),
+                )
+                .join(" · ") || "Interview settings";
+            return `${field}: ${msg.replace(/^Value error, /, "")}`;
+          })
+          .join("; "),
+    );
+  }
+}
+
 export function csrfToken() {
   const csrf =
     typeof document === "undefined"
@@ -30,6 +70,13 @@ export async function api<T = unknown>(
   });
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
+    if (response.status === 422 && Array.isArray(data.detail)) {
+      const issues = data.detail.filter(
+        (issue: ValidationIssue) =>
+          Array.isArray(issue?.loc) && typeof issue?.msg === "string",
+      );
+      if (issues.length) throw new FormValidationError(issues);
+    }
     throw new Error(
       typeof data.detail === "string"
         ? data.detail

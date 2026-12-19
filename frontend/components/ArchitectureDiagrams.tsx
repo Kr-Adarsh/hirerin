@@ -129,7 +129,7 @@ export function ComponentDiagram() {
       width: 220,
       title: "FastAPI voice session",
       lines: [
-        "Buffers, VAD, cancellation",
+        "VAD + Smart Turn, cancellation",
         "Playback acknowledgements",
         "One owner per attempt",
       ],
@@ -156,7 +156,7 @@ export function ComponentDiagram() {
       y: 130,
       width: 200,
       title: "Groq",
-      lines: ["Live interviewer, speaks"],
+      lines: ["Live interviewer", "Gemini before first phrase"],
       tone: "amber",
     },
     {
@@ -219,13 +219,28 @@ export function ComponentDiagram() {
 }
 export function TurnDiagram() {
   const rows = [
-    { y: 64, from: 80, to: 270, label: "Speech, VAD end of turn" },
-    { y: 110, from: 270, to: 460, label: "Commit answer with stable ID" },
+    { y: 64, from: 80, to: 270, label: "Speech, local acoustic endpoint" },
+    {
+      y: 110,
+      from: 270,
+      to: 460,
+      label: "Save confirmed input; prepare context",
+    },
     { y: 156, from: 460, to: 740, label: "Objective + latest answer" },
-    { y: 202, from: 740, to: 270, label: "Sentence-aware text, then audio" },
-    { y: 248, from: 270, to: 80, label: "Playback acknowledgements" },
-    { y: 326, from: 80, to: 270, label: "Candidate interrupts" },
-    { y: 372, from: 270, to: 80, label: "Local stop and queue flush" },
+    {
+      y: 202,
+      from: 740,
+      to: 270,
+      label: "Validated response OR silent listen",
+    },
+    {
+      y: 248,
+      from: 270,
+      to: 80,
+      label: "Response audio; browser confirms playback",
+    },
+    { y: 326, from: 80, to: 270, label: "Local flush first, then interrupt" },
+    { y: 372, from: 270, to: 80, label: "Clear old generation" },
     {
       y: 418,
       from: 270,
@@ -246,7 +261,7 @@ export function TurnDiagram() {
         {[
           { x: 80, name: "Candidate" },
           { x: 270, name: "Voice session" },
-          { x: 460, name: "Controller" },
+          { x: 460, name: "State + controller" },
           { x: 740, name: "Model + TTS" },
         ].map(({ x, name }) => (
           <g key={name}>
@@ -292,8 +307,9 @@ export function TurnDiagram() {
         ))}
       </svg>
       <figcaption>
-        Only confirmed playback counts as heard. Generation fencing rejects late
-        audio after interruption; no second agent has speaking authority.
+        A listen action stays silent; the audio branch runs only for a spoken
+        response. Only confirmed playback counts as heard. Generation fencing
+        rejects stale output after resumed speech or interruption.
       </figcaption>
     </figure>
   );

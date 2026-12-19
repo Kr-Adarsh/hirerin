@@ -1,5 +1,6 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { FormValidationError } from "@/lib/api";
 import type { Competency, Plan, Question } from "@/lib/types";
 import { AutoConfigure } from "@/components/AutoConfigure";
 
@@ -78,6 +79,8 @@ export function PlanEditor({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [contextRevision, setContextRevision] = useState(0);
+  const form = useRef<HTMLFormElement>(null);
+  const [showValidation, setShowValidation] = useState(false);
   const [removalError, setRemovalError] = useState<{
     id: string;
     message: string;
@@ -172,6 +175,10 @@ export function PlanEditor({
     }));
 
   function resetToSaved() {
+    setShowValidation(false);
+    form.current
+      ?.querySelectorAll("input, textarea, select")
+      .forEach((field) => (field as HTMLInputElement).setCustomValidity(""));
     setContextRevision((value) => value + 1);
     setPlan(structuredClone(initial));
     setRemovalError(null);
@@ -218,8 +225,65 @@ export function PlanEditor({
     if (removalError?.id === competencyId && !checked) setRemovalError(null);
   }
 
+  function revealInvalidFields() {
+    setShowValidation(true);
+    if (!form.current || form.current.checkValidity()) return null;
+    const field = form.current.querySelector<HTMLInputElement>(
+      "input:invalid, textarea:invalid, select:invalid",
+    );
+    if (!field) return "Please check the highlighted interview settings.";
+    const labelNode = field.labels?.[0]?.cloneNode(true) as
+      HTMLElement | undefined;
+    labelNode
+      ?.querySelectorAll("input, textarea, select")
+      .forEach((control) => control.remove());
+    const label = labelNode?.textContent?.trim() || "Interview setting";
+    const group =
+      field.closest("fieldset")?.getAttribute("aria-label") ||
+      field.closest("fieldset")?.querySelector("legend")?.textContent;
+    field.reportValidity();
+    return `${group ? group + " — " : ""}${label}: ${field.validationMessage}`;
+  }
+
+  function validateDraft() {
+    form.current
+      ?.querySelectorAll<HTMLInputElement>(
+        "input[required], textarea[required]",
+      )
+      .forEach((field) => {
+        field.setCustomValidity(
+          field.type !== "number" && !field.value.trim()
+            ? "Please fill in this field."
+            : "",
+        );
+      });
+    return revealInvalidFields();
+  }
+
+  function showServerErrors(error: unknown) {
+    if (!(error instanceof FormValidationError)) return;
+    for (const issue of error.issues) {
+      const path = issue.loc
+        .filter((part) => part !== "body" && part !== "current")
+        .join(".");
+      const field = form.current?.elements.namedItem(path);
+      if (
+        field instanceof HTMLInputElement ||
+        field instanceof HTMLTextAreaElement ||
+        field instanceof HTMLSelectElement
+      )
+        field.setCustomValidity(issue.msg.replace(/^Value error, /, ""));
+    }
+    revealInvalidFields();
+  }
+
   async function save(event: React.FormEvent) {
     event.preventDefault();
+    const issue = validateDraft();
+    if (issue) {
+      setError(issue);
+      return;
+    }
     if (!canSave) return;
     const snapshot = structuredClone(plan);
     setBusy(true);
@@ -227,6 +291,7 @@ export function PlanEditor({
     try {
       await onSave(snapshot);
     } catch (e) {
+      showServerErrors(e);
       setError((e as Error).message);
     } finally {
       setBusy(false);
@@ -242,16 +307,28 @@ export function PlanEditor({
 
   return (
     <form
+      ref={form}
       onSubmit={save}
       onInvalidCapture={(event) => {
         const details = (event.target as HTMLElement).closest("details");
         if (details) details.open = true;
       }}
-      className="editor"
+      onInputCapture={(event) => {
+        const field = event.target;
+        if (
+          field instanceof HTMLInputElement ||
+          field instanceof HTMLTextAreaElement ||
+          field instanceof HTMLSelectElement
+        )
+          field.setCustomValidity("");
+      }}
+      className={`editor${showValidation ? " validation-visible" : ""}`}
     >
       <AutoConfigure
         key={contextRevision}
         plan={plan}
+        validateDraft={validateDraft}
+        onValidationError={showServerErrors}
         onApply={(patch) => {
           setPlan((p) => ({ ...p, ...patch }));
           setRemovalError(null);
@@ -310,6 +387,7 @@ export function PlanEditor({
           <label>
             Role
             <input
+              name="role"
               required
               maxLength={120}
               value={plan.role}
@@ -318,16 +396,24 @@ export function PlanEditor({
           </label>
           <label>
             Level
-            <input
+            <select
+              name="level"
               required
-              maxLength={80}
-              value={plan.level}
+              value={plan.level === "Mid-level" ? "Mid" : plan.level}
               onChange={(e) => update("level", e.target.value)}
-            />
+            >
+              {!["Junior", "Mid", "Mid-level", "Senior"].includes(
+                plan.level,
+              ) && <option value={plan.level}>{plan.level}</option>}
+              <option value="Junior">Junior</option>
+              <option value="Mid">Mid</option>
+              <option value="Senior">Senior</option>
+            </select>
           </label>
           <label>
             Time cap <span className="subtle">(minutes, up to 30)</span>
             <input
+              name="duration_seconds"
               type="number"
               required
               min={1 / 60}
@@ -353,6 +439,7 @@ export function PlanEditor({
         <label>
           Job context
           <textarea
+            name="context"
             rows={3}
             maxLength={6000}
             value={plan.context}
@@ -409,6 +496,7 @@ export function PlanEditor({
                   <label>
                     Name
                     <input
+                      name={`competencies.${i}.name`}
                       required
                       maxLength={120}
                       value={c.name}
@@ -420,6 +508,7 @@ export function PlanEditor({
                   <label>
                     Weight <span className="subtle">({share})</span>
                     <input
+                      name={`competencies.${i}.weight`}
                       type="number"
                       required
                       min={Number.MIN_VALUE}
@@ -449,6 +538,7 @@ export function PlanEditor({
                     <label>
                       Rationale <span className="subtle">(optional)</span>
                       <textarea
+                        name={`competencies.${i}.rationale`}
                         rows={2}
                         maxLength={1000}
                         value={c.rationale ?? ""}
@@ -465,6 +555,7 @@ export function PlanEditor({
                     <label key={key}>
                       {label}
                       <textarea
+                        name={`competencies.${i}.${key}`}
                         rows={2}
                         required
                         maxLength={maxLength}
@@ -534,6 +625,8 @@ export function PlanEditor({
                 <label>
                   Question or topic
                   <textarea
+                    name={`questions.${i}.text`}
+                    maxLength={1000}
                     required
                     rows={2}
                     value={q.text}
@@ -557,6 +650,7 @@ export function PlanEditor({
                     Estimated seconds
                     <input
                       type="number"
+                      name={`questions.${i}.expected_seconds`}
                       required
                       min={10}
                       max={1800}
@@ -659,6 +753,7 @@ export function PlanEditor({
               (one per line; self-reported separately)
             </span>
             <textarea
+              name="qualifications"
               rows={2}
               value={plan.qualifications.join("\n")}
               onChange={(e) =>
@@ -673,6 +768,7 @@ export function PlanEditor({
             <label>
               Difficulty
               <input
+                name="difficulty"
                 maxLength={200}
                 value={plan.difficulty}
                 onChange={(e) => update("difficulty", e.target.value)}
@@ -681,6 +777,7 @@ export function PlanEditor({
             <label>
               Interviewer tone
               <input
+                name="tone"
                 maxLength={200}
                 value={plan.tone}
                 onChange={(e) => update("tone", e.target.value)}
@@ -689,6 +786,7 @@ export function PlanEditor({
             <label>
               Follow-up depth
               <input
+                name="follow_up_depth"
                 type="number"
                 required
                 min={0}
@@ -707,6 +805,7 @@ export function PlanEditor({
           <label>
             Additional guidance
             <textarea
+              name="guidance"
               maxLength={4000}
               rows={3}
               value={plan.guidance}

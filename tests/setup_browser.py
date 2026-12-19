@@ -52,7 +52,7 @@ def main():
     validations = []
     refinements = []
     errors = []
-    control = {"hold": False, "fail": False, "hold_validation": False, "proposal": None}
+    control = {"hold": False, "fail": False, "field_error": False, "hold_validation": False, "proposal": None}
 
     def proposal(body):
         if body.get("refine"):
@@ -89,6 +89,19 @@ def main():
         if path == "/api/setup/suggest":
             body = request.request.post_data_json
             calls.append(copy.deepcopy(body))
+            if control["field_error"]:
+                return request.fulfill(
+                    status=422,
+                    json={
+                        "detail": [
+                            {
+                                "loc": ["body", "current", "competencies", 0, "partial"],
+                                "msg": "Please clarify this rating description.",
+                                "type": "value_error",
+                            }
+                        ]
+                    },
+                )
             if control["hold"]:
                 pending.append((request, body))
                 return
@@ -149,11 +162,28 @@ def main():
         expect(page.get_by_text("synthetic.txt", exact=False)).to_be_visible()
         page.get_by_label("Recruiter instructions").focus()
         page.keyboard.press("Tab")
-        expect(page.get_by_label("Job description (optional)")).to_be_focused()
+        expect(page.get_by_label("Attach JD")).to_be_focused()
+        expect(page.get_by_label("Job description (optional)")).to_have_count(0)
+        time = page.get_by_label("Time cap (minutes, up to 30)", exact=True)
+        time.fill("")
+        page.get_by_role("button", name="Suggest a plan", exact=True).click()
+        expect(auto.locator("p.error")).to_contain_text("Time cap")
+        expect(time).to_be_focused()
+        assert time.evaluate(
+            "el => !el.validity.valid && el.closest('form').classList.contains('validation-visible')"
+        )
+        assert calls == [], "Invalid input must not reach the model endpoint"
+        time.fill("5")
         page.get_by_role("button", name="Suggest a plan", exact=True).click()
         preview = page.get_by_role("region", name="Plan preview")
         expect(preview.get_by_role("heading", name="Review the proposed changes")).to_be_visible()
+        expect(
+            preview.get_by_role("heading", name="Interview style and guidance", exact=True)
+        ).to_be_visible()
+        expect(preview.get_by_text("Mapped criteria: Practical debugging", exact=False).first).to_be_visible()
+        expect(preview.get_by_text("No qualifications proposed.", exact=True)).to_be_visible()
         expect(page.get_by_role("heading", name="Untitled interview", exact=True)).to_be_visible()
+        assert calls[0]["job_description"].startswith("Synthetic junior AI engineer")
         page.get_by_label("Refine plan", exact=True).fill(
             "Keep the five minute cap and first question. Replace theory with practical debugging."
         )
@@ -176,6 +206,25 @@ def main():
         page.get_by_role("button", name="Apply selected changes").click()
         expect(page.get_by_role("heading", name="AI Engineer", exact=True)).to_be_visible()
         expect(preview).to_have_count(0)
+        competency = page.locator("details.competency-editor").first
+        partial = competency.get_by_label("2 · Partial", exact=False)
+        original = partial.input_value()
+        partial.fill("   ")
+        competency.locator("summary").click()
+        before = len(calls)
+        page.get_by_role("button", name="Suggest a plan", exact=True).click()
+        expect(auto.locator("p.error")).to_contain_text("Competency 1")
+        expect(partial).to_be_focused()
+        assert competency.evaluate("el => el.open") and len(calls) == before
+        partial.fill(original)
+        control["field_error"] = True
+        page.get_by_role("button", name="Suggest a plan", exact=True).click()
+        expect(auto.locator("p.error")).to_contain_text("2 · Partial: Please clarify")
+        expect(partial).to_be_focused()
+        assert partial.evaluate("el => !el.validity.valid")
+        control["field_error"] = False
+        partial.fill(original + " Use a concrete observation.")
+        assert partial.evaluate("el => el.validity.valid")
         page.get_by_label("Weight", exact=False).first.fill("5")
         advanced = page.locator("details.panel.advanced").filter(has_text="Advanced settings")
         advanced.locator("summary").first.click()
@@ -233,10 +282,32 @@ def main():
             page.set_viewport_size({"width": width, "height": 900})
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
             page.screenshot(path=str(output / f"setup-preview-{label}.png"), full_page=True)
+        page.get_by_label("Required qualifications", exact=False).fill("A manually added qualification.")
+        empty = copy.deepcopy(altered)
+        empty.update(questions=[], qualifications=[])
+        control["proposal"] = empty
+        page.get_by_role("button", name="Suggest a plan", exact=True).click()
+        expect(preview.get_by_text("No required questions proposed.", exact=True)).to_be_visible()
+        expect(preview.locator("p.notice").filter(has_text="required questions")).to_contain_text(
+            "will clear"
+        )
+        expect(preview.locator("p.notice").filter(has_text="qualification")).to_contain_text("will clear")
+        assert preview.locator('input[type="checkbox"]:checked').count() == 0
+        preview.get_by_label("Qualifications", exact=True).check()
+        page.get_by_role("button", name="Apply selected changes").click()
+        expect(page.get_by_label("Required qualifications", exact=False)).to_have_value("")
+        expect(page.get_by_label("Question or topic").first).to_have_value(
+            "My manually reviewed first question."
+        )
+        page.get_by_role("button", name="Remove JD", exact=True).click()
+        expect(page.get_by_text("synthetic.txt", exact=False)).to_have_count(0)
+        expect(page.get_by_role("button", name="Suggest a plan", exact=True)).to_be_disabled()
+        page.get_by_label("Recruiter instructions").fill("A simple junior screening interview.")
+        expect(page.get_by_role("button", name="Suggest a plan", exact=True)).to_be_enabled()
         page.get_by_role("button", name="Reset to saved").click()
         auto.locator("summary").first.click()
         expect(preview).to_have_count(0)
-        expect(page.get_by_label("Job description (optional)")).to_have_value("")
+        expect(page.get_by_label("Job description (optional)")).to_have_count(0)
         expect(page.get_by_label("Refine plan", exact=True)).to_have_value("")
         expect(page.get_by_text("synthetic.txt", exact=False)).to_have_count(0)
         page.get_by_role("button", name="Publish version").click()

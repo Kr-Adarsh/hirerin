@@ -201,7 +201,6 @@ export function AssessmentView({
                         .join(", ")}
                     </p>
                   )}
-                  <p>{report.summary}</p>
                   <details>
                     <summary>Score details</summary>
                     <p>

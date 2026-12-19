@@ -334,6 +334,12 @@ hr {
   color: var(--coral);
   border-color: #e8bbaf;
 }
+.editor.validation-visible input:invalid,
+.editor.validation-visible textarea:invalid,
+.editor.validation-visible select:invalid {
+  border-color: var(--coral);
+  box-shadow: 0 0 0 1px var(--coral);
+}
 .notice p + p,
 .error p + p {
   margin-top: 8px;
