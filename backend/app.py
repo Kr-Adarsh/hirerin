@@ -25,6 +25,7 @@ from backend.security import CSRF_COOKIE, SESSION_COOKIE, csrf_check, current_re
 from backend.seed import example_plan
 from backend.session import VoiceSession
 from backend.setup import suggest_setup
+from backend.uploads import extract_upload
 from backend.voice import SpeechOutput
 
 log = logging.getLogger(__name__)
@@ -74,6 +75,7 @@ def create_app(settings=None, model_factory=Models, speech_factory=SpeechOutput,
         app.state.checkpointer, app.state.graph = checkpointer, make_controller(checkpointer)
         app.state.sessions = {}
         app.state.stt_slots = asyncio.Semaphore(settings.stt_streams)
+        app.state.upload_slots = asyncio.Semaphore(2)
         worker = EvaluationWorker(store, models, checkpointer, app.state.sessions)
         app.state.worker = worker
         tasks = (
@@ -263,8 +265,36 @@ def create_app(settings=None, model_factory=Models, speech_factory=SpeechOutput,
     async def setup_suggestion(request: Request, body: SetupRequest, recruiter=Depends(current_recruiter)):
         try:
             return await suggest_setup(request.app.state.models, body)
+        except (ValidationError, ValueError):
+            raise HTTPException(
+                422,
+                "The suggestion could not be applied safely. Your draft and previous preview are unchanged.",
+            ) from None
         except ProviderError as exc:
             raise HTTPException(503, str(exc)) from None
+
+    @app.post("/api/setup/validate", dependencies=[Depends(csrf_check)])
+    async def validate_setup(plan: Plan, recruiter=Depends(current_recruiter)):
+        if plan.publish_warnings():
+            raise HTTPException(422, plan.publish_warnings()[0])
+        return plan.model_dump()
+
+    @app.post("/api/setup/jd", dependencies=[Depends(csrf_check)])
+    async def extract_job(
+        request: Request, filename: str = Query(max_length=200), recruiter=Depends(current_recruiter)
+    ):
+        from backend.intake import MAX_BYTES
+
+        chunks, size = [], 0
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > MAX_BYTES:
+                raise HTTPException(413, "The file exceeds 2 MiB. Paste a shorter job description instead.")
+            chunks.append(chunk)
+        try:
+            return {"text": await extract_upload(filename, b"".join(chunks), request.app.state.upload_slots)}
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
 
     @app.get("/api/interviews")
     async def interviews(request: Request, recruiter=Depends(current_recruiter)):

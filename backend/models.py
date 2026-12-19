@@ -89,9 +89,40 @@ class LiveAction(Model):
     wait_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 
 
+class DraftPlan(Plan):
+    competencies: list[Competency] = Field(default_factory=list, max_length=12)
+
+
 class SetupRequest(Model):
-    description: str = Field(min_length=10, max_length=6000)
-    current: Plan
+    description: str = Field(default="", max_length=6000)
+    job_description: str = Field(default="", max_length=12000)
+    current: DraftPlan
+    revision: int = Field(default=0, ge=0)
+    refine: bool = False
+
+    @model_validator(mode="after")
+    def useful_input(self):
+        if len((self.description + self.job_description).strip()) < (3 if self.refine else 10):
+            raise ValueError("Describe the interview or attach a readable job description.")
+        return self
+
+
+class PlanProposal(Model):
+    plan: Plan
+    assumptions: list[str] = Field(default_factory=list, max_length=12)
+
+
+class PlanEdit(Model):
+    target: Literal["plan", "competencies", "questions"]
+    operation: Literal["set", "add", "remove"] = "set"
+    id: str | None = None
+    field: str | None = None
+    value: str | int | float | bool | list[str] | Competency | Question | None = None
+
+
+class PlanRefinement(Model):
+    edits: list[PlanEdit] = Field(max_length=40)
+    assumptions: list[str] = Field(default_factory=list, max_length=12)
 
 
 class SetupSuggestion(Model):

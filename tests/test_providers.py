@@ -6,8 +6,9 @@ import httpx
 import pytest
 from conftest import query
 
-from backend.models import EvidenceAudit
+from backend.models import EvidenceAudit, PlanProposal
 from backend.providers import Models, ProviderError
+from backend.seed import example_plan
 
 
 @pytest.mark.parametrize("cancel", [False, True])
@@ -97,6 +98,45 @@ def adapter(client, monkeypatch, handler):
         gnani_key="fixture-speech",
     )
     return Models(settings, client.app.state.store, transport=httpx.MockTransport(handler))
+
+
+def test_compact_plan_wire_schema_still_enforces_local_limits_and_original_retry_budget(client, monkeypatch):
+    calls = []
+    original_schema = PlanProposal.model_json_schema()
+
+    def handler(request):
+        body = json.loads(request.content)
+        calls.append(body)
+        wire = body["generationConfig"]["responseJsonSchema"]
+        assert "maxLength" not in json.dumps(wire) and "maxItems" not in json.dumps(wire)
+        assert body["generationConfig"]["maxOutputTokens"] == 3000
+        plan = example_plan().model_dump()
+        if len(calls) == 1:
+            plan["competencies"][0]["weight"] = 0
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {"content": {"parts": [{"text": json.dumps({"plan": plan, "assumptions": []})}]}}
+                ],
+                "usageMetadata": {"totalTokenCount": 20},
+            },
+        )
+
+    model = adapter(client, monkeypatch, handler)
+
+    async def run():
+        try:
+            result = await model.structured(
+                [{"role": "user", "content": "Synthetic plan"}], PlanProposal, compact_schema=True
+            )
+            assert result.plan.competencies[0].weight == 1
+        finally:
+            await model.close()
+
+    client.portal.call(run)
+    assert len(calls) == 2
+    assert PlanProposal.model_json_schema() == original_schema and "maxLength" in json.dumps(original_schema)
 
 
 def test_transient_http_retry_and_schema_repair_share_two_request_budget(client, monkeypatch):

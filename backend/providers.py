@@ -301,15 +301,43 @@ class Models:
             "generationConfig": {"maxOutputTokens": limit, "temperature": 0.2},
         }
 
-    async def structured(self, messages, schema, *, background=True, provider="gemini"):
+    async def structured(self, messages, schema, *, background=True, provider="gemini", compact_schema=False):
         working = list(messages)
         for attempt in range(2):
             estimate = len(json.dumps(working)) // 3 + 3000
             async with self.slot(provider, estimate, background) as (pool, key, reservation):
                 if provider == "gemini":
                     body = self._gemini_body(working, 3000)
+                    response_schema = schema.model_json_schema()
+                    if compact_schema:
+                        # Nested plan bounds can exceed Gemini's decoding-state limit.
+                        # Pydantic still enforces every bound after generation.
+                        def compact(value):
+                            if isinstance(value, list):
+                                return [compact(item) for item in value]
+                            if isinstance(value, dict):
+                                return {
+                                    key: compact(item)
+                                    for key, item in value.items()
+                                    if key
+                                    not in {
+                                        "title",
+                                        "default",
+                                        "minimum",
+                                        "maximum",
+                                        "exclusiveMinimum",
+                                        "exclusiveMaximum",
+                                        "minLength",
+                                        "maxLength",
+                                        "minItems",
+                                        "maxItems",
+                                    }
+                                }
+                            return value
+
+                        response_schema = compact(response_schema)
                     body["generationConfig"].update(
-                        responseMimeType="application/json", responseJsonSchema=schema.model_json_schema()
+                        responseMimeType="application/json", responseJsonSchema=response_schema
                     )
                     url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.settings.gemini_model}:generateContent"
                     headers = {"x-goog-api-key": key}

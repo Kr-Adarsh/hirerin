@@ -191,9 +191,10 @@ async def evaluate(models, attempt, turns):
     ]
     report = None
     for repair in range(2):
-        report = await models.structured(
-            messages, NumericEvaluation if plan.rubric_version == 2 else Evaluation
-        )
+        if plan.rubric_version == 2:
+            report = await models.structured(messages, NumericEvaluation, compact_schema=True)
+        else:
+            report = await models.structured(messages, Evaluation)
         errors = validate_evidence(report, plan, turns)
         if not errors:
             audit = await models.structured(

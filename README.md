@@ -51,11 +51,11 @@ For private local development only, `LOCAL_DEVELOPMENT_LOGIN=true` enables a cle
 
 ## Use the product
 
-1. Sign in, create an interview and edit its competencies and scoring anchors. Auto Configure can suggest fields from a description; review selected changes before saving. Required questions and qualifications remain manual. The seeded backend-engineer plan is an example, not interview-engine logic.
-2. Save the draft and publish a frozen version. Existing attempts retain their original plan and rubric. Re-publication updates the shared link for new attempts.
+1. Sign in and create a blank interview, or choose the backend example explicitly. Edit criteria, five rating descriptions and relative weights. Auto Configure accepts instructions, job text or a text-based PDF/DOCX/TXT; review a proposal, refine it and apply selected changes. Manual questions, qualifications and weights stay unless you accept their replacement.
+2. Save and review the draft, then publish that exact revision. Published interviews are read-only; duplicate settings to make changes with a fresh link. Existing attempts retain their original plan and rubric.
 3. Open the candidate link in a separate browser context. Consent, check the microphone and speakers, then start. Refresh offers the same private attempt and never resets its clock.
 4. Speak, interrupt, correct yourself and finish. The receipt confirms saved committed answers while evaluation continues.
-5. Open the attempt as its recruiter. Expand competencies, jump from quotes to original turns and record a separate human decision.
+5. Open the attempt as its recruiter. New rubrics show a weighted score only with full assessment coverage; otherwise they show coverage, earned points and unresolved criteria. Legacy reports retain their original labels. Expand evidence, jump from quotes to original turns and record a separate human decision.
 
 The landing page, `/architecture`, `/sample` and `/privacy` are public. The sample is explicitly synthetic. A share link grants no recruiter or report access.
 

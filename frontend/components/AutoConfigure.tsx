@@ -1,26 +1,29 @@
 "use client";
-import { useState } from "react";
-import { api } from "@/lib/api";
+import { useEffect, useRef, useState } from "react";
+import { api, csrfToken } from "@/lib/api";
 import type { Plan } from "@/lib/types";
 
-type Suggestion = Pick<
-  Plan,
-  | "role"
-  | "level"
-  | "context"
-  | "duration_seconds"
-  | "competencies"
-  | "difficulty"
-  | "tone"
-  | "follow_up_depth"
-  | "guidance"
-> & { assumptions: string[] };
+type Preview = {
+  plan: Plan;
+  revision: number;
+  assumptions: string[];
+  changes: string[];
+};
 const groups = {
   scene: {
     label: "Role, level and context",
     keys: ["role", "level", "context"],
   },
-  bar: { label: "Competencies and scoring anchors", keys: ["competencies"] },
+  criteria: {
+    label: "Criteria and rating descriptions",
+    keys: ["competencies"],
+  },
+  priorities: {
+    label: "Weights, critical requirements and rationale",
+    keys: [],
+  },
+  questions: { label: "Required questions and mappings", keys: ["questions"] },
+  qualifications: { label: "Qualifications", keys: ["qualifications"] },
   time: { label: "Time cap", keys: ["duration_seconds"] },
   style: {
     label: "Interview style and guidance",
@@ -28,6 +31,7 @@ const groups = {
   },
 } as const;
 type Group = keyof typeof groups;
+const signature = (plan: Plan) => JSON.stringify(plan);
 
 export function AutoConfigure({
   plan,
@@ -37,163 +41,432 @@ export function AutoConfigure({
   onApply: (patch: Partial<Plan>) => void;
 }) {
   const [description, setDescription] = useState("");
+  const [job, setJob] = useState("");
+  const [fileName, setFileName] = useState("");
+  const [instruction, setInstruction] = useState("");
   const [busy, setBusy] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [applying, setApplying] = useState(false);
   const [error, setError] = useState("");
-  const [suggestion, setSuggestion] = useState<Suggestion | null>(null);
-  const [base, setBase] = useState<Plan | null>(null);
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [base, setBase] = useState("");
   const [selected, setSelected] = useState<Group[]>([]);
-  async function generate() {
-    setBusy(true);
-    setError("");
-    setSuggestion(null);
+  const current = useRef(plan);
+  const latestPreview = useRef(preview);
+  current.current = plan;
+  latestPreview.current = preview;
+  const sequence = useRef(0);
+  const controller = useRef<AbortController | null>(null);
+  const upload = useRef<AbortController | null>(null);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      sequence.current++;
+      controller.current?.abort();
+      upload.current?.abort();
+    };
+  }, []);
+  const stale = !!preview && signature(plan) !== base;
+
+  function clear() {
+    sequence.current++;
+    controller.current?.abort();
+    upload.current?.abort();
+    setDescription("");
+    setJob("");
+    setFileName("");
+    setInstruction("");
+    setPreview(null);
+    setBase("");
     setSelected([]);
-    const snapshot = structuredClone(plan);
+    setError("");
+    setBusy(false);
+    setUploading(false);
+    setApplying(false);
+  }
+  async function attach(file: File, input: HTMLInputElement) {
+    upload.current?.abort();
+    const request = new AbortController();
+    upload.current = request;
+    setUploading(true);
+    setError("");
     try {
-      const result = await api<Suggestion>("/setup/suggest", "POST", {
-        description,
-        current: snapshot,
-      });
-      setBase(snapshot);
-      setSuggestion(result);
+      if (file.size > 2 * 1024 * 1024)
+        throw new Error(
+          "The file exceeds 2 MiB. Paste a shorter job description instead.",
+        );
+      const response = await fetch(
+        `/api/setup/jd?filename=${encodeURIComponent(file.name)}`,
+        {
+          method: "POST",
+          credentials: "same-origin",
+          body: file,
+          signal: request.signal,
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "X-CSRF-Token": csrfToken(),
+          },
+        },
+      );
+      const data = await response.json();
+      if (!response.ok)
+        throw new Error(
+          typeof data.detail === "string"
+            ? data.detail
+            : "This file could not be read. Paste its text instead.",
+        );
+      if (!alive.current || upload.current !== request) return;
+      setJob(data.text);
+      setFileName(file.name);
     } catch (e) {
-      setError((e as Error).message);
+      if (
+        alive.current &&
+        upload.current === request &&
+        !request.signal.aborted
+      )
+        setError((e as Error).message);
     } finally {
-      setBusy(false);
+      input.value = "";
+      if (alive.current && upload.current === request) setUploading(false);
     }
   }
-  const changed = (group: Group) =>
-    base &&
-    groups[group].keys.some(
-      (key) => JSON.stringify(plan[key]) !== JSON.stringify(base[key]),
-    );
-  function apply() {
-    if (!suggestion) return;
-    const patch: Record<string, unknown> = {};
-    for (const group of selected) {
-      if (changed(group)) continue;
-      for (const key of groups[group].keys) patch[key] = suggestion[key];
+  async function generate(refine = false) {
+    controller.current?.abort();
+    const request = new AbortController();
+    controller.current = request;
+    const id = ++sequence.current;
+    const snapshot = structuredClone(current.current);
+    const captured = signature(snapshot);
+    const source = refine && preview && !stale ? preview.plan : snapshot;
+    const priorPreview = latestPreview.current;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api<
+        Preview | (Partial<Plan> & { assumptions: string[] })
+      >(
+        "/setup/suggest",
+        "POST",
+        {
+          description: refine ? instruction : description,
+          job_description: refine ? "" : job,
+          current: source,
+          refine,
+          revision: id,
+        },
+        undefined,
+        request.signal,
+      );
+      if (!alive.current || sequence.current !== id) return;
+      if (
+        signature(current.current) !== captured ||
+        latestPreview.current !== priorPreview
+      )
+        throw new Error(
+          "The draft or preview changed during generation. Your edits were kept; try again from the current plan.",
+        );
+      let next: Preview;
+      if ("plan" in result) next = result as Preview;
+      else {
+        const { assumptions, ...fields } = result;
+        next = {
+          plan: { ...snapshot, ...fields },
+          revision: id,
+          assumptions,
+          changes: [],
+        };
+      }
+      if (next.revision !== id)
+        throw new Error(
+          "This suggestion is stale. Generate again from the current plan.",
+        );
+      setPreview(next);
+      setBase(captured);
+      setSelected([]);
+      setInstruction("");
+    } catch (e) {
+      if (alive.current && sequence.current === id && !request.signal.aborted)
+        setError((e as Error).message);
+    } finally {
+      if (alive.current && sequence.current === id) setBusy(false);
     }
-    onApply(patch as Partial<Plan>);
-    setSuggestion(null);
+  }
+  async function apply() {
+    if (!preview || stale || !selected.length) return;
+    const candidate = structuredClone(plan);
+    const expected = signature(plan);
+    const expectedPreview = preview;
+    for (const group of selected) {
+      if (group === "criteria" || group === "priorities") continue;
+      for (const key of groups[group].keys)
+        Object.assign(candidate, { [key]: preview.plan[key] });
+    }
+    if (selected.includes("criteria")) {
+      candidate.competencies = preview.plan.competencies.map((c) => {
+        const old = plan.competencies.find((p) => p.id === c.id);
+        return {
+          ...c,
+          weight: old?.weight ?? 1,
+          critical: old?.critical ?? false,
+          rationale: old?.rationale ?? c.rationale,
+        };
+      });
+    }
+    if (selected.includes("priorities")) {
+      candidate.competencies = candidate.competencies.map((c) => {
+        const proposed = preview.plan.competencies.find((p) => p.id === c.id);
+        return proposed
+          ? {
+              ...c,
+              weight: proposed.weight,
+              critical: proposed.critical,
+              rationale: proposed.rationale,
+            }
+          : c;
+      });
+    }
+    setApplying(true);
+    setError("");
+    const request = new AbortController();
+    controller.current = request;
+    try {
+      const validated = await api<Plan>(
+        "/setup/validate",
+        "POST",
+        candidate,
+        undefined,
+        request.signal,
+      );
+      if (
+        !alive.current ||
+        request.signal.aborted ||
+        controller.current !== request
+      )
+        return;
+      if (
+        signature(current.current) !== expected ||
+        latestPreview.current !== expectedPreview
+      )
+        throw new Error(
+          "The draft changed while validating. Your edits and preview were kept.",
+        );
+      onApply(validated);
+      setPreview(null);
+      setBase("");
+      setSelected([]);
+    } catch (e) {
+      if (alive.current && !request.signal.aborted)
+        setError((e as Error).message);
+    } finally {
+      if (alive.current && controller.current === request) setApplying(false);
+    }
   }
   return (
     <details className="panel advanced">
       <summary>
         Auto Configure{" "}
         <span className="subtle">
-          Describe the role, then review a suggestion
+          Review a proposal before changing your draft
         </span>
       </summary>
       <div className="advanced-body">
         <label>
-          What should this interview establish?
+          Recruiter instructions
           <textarea
             rows={3}
             maxLength={6000}
             value={description}
+            disabled={busy}
             onChange={(e) => setDescription(e.target.value)}
-            placeholder="Describe the work, level and what a strong answer would demonstrate."
+            placeholder="Describe the work, level, time and priorities. Your instructions take priority over the JD."
           />
         </label>
+        <label>
+          Job description (optional)
+          <textarea
+            rows={3}
+            maxLength={12000}
+            value={job}
+            disabled={busy || uploading}
+            onChange={(e) => {
+              setJob(e.target.value);
+              setFileName("");
+            }}
+            placeholder="Paste a job description, attach a document, or use instructions alone."
+          />
+        </label>
+        <label>
+          Attach JD{" "}
+          <span className="subtle">
+            PDF, DOCX or TXT · text only · up to 2 MiB
+          </span>
+          <input
+            type="file"
+            accept=".pdf,.docx,.txt"
+            disabled={busy || uploading}
+            onChange={(e) => {
+              const file = e.currentTarget.files?.[0];
+              if (file) void attach(file, e.currentTarget);
+            }}
+          />
+        </label>
+        {uploading && <p role="status">Reading document…</p>}
+        {fileName && (
+          <p>
+            {fileName}{" "}
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => {
+                upload.current?.abort();
+                setFileName("");
+                setJob("");
+                setError("");
+              }}
+            >
+              Remove JD
+            </button>
+          </p>
+        )}
         <p className="subtle">
-          Select which suggestions to use. Required questions, qualifications
-          and published versions stay under your control.
+          Raw files are processed transiently. AI requests include your
+          instructions, plan and relevant job text; provider retention policies
+          apply. Temporary suggestions may expire. Only applied fields are saved
+          with Save draft.
         </p>
-        <button
-          type="button"
-          className="button secondary small"
-          disabled={busy || description.trim().length < 10}
-          onClick={generate}
-        >
-          {busy ? "Preparing suggestion…" : "Suggest a plan"}
-        </button>
+        <div className="actions">
+          <button
+            type="button"
+            className="button secondary small"
+            disabled={
+              busy ||
+              uploading ||
+              applying ||
+              (description + job).trim().length < 10
+            }
+            onClick={() => generate()}
+          >
+            {busy ? "Preparing suggestion…" : "Suggest a plan"}
+          </button>
+          <button type="button" className="text-button" onClick={clear}>
+            Discard temporary context
+          </button>
+        </div>
         {error && (
           <p className="error" role="alert">
             {error}
           </p>
         )}
-        {suggestion && (
-          <div className="suggestion-review">
+        {preview && (
+          <section className="suggestion-review" aria-label="Plan preview">
             <h3>Review the proposed changes</h3>
             <p>
-              <strong>{suggestion.role}</strong> · {suggestion.level} ·{" "}
-              {suggestion.duration_seconds / 60} minutes
+              <strong>{preview.plan.role}</strong> · {preview.plan.level} ·{" "}
+              {preview.plan.duration_seconds / 60} minutes
             </p>
-            <p>{suggestion.context}</p>
-            {suggestion.competencies.map((c) => (
-              <details key={c.id} className="competency-editor">
-                <summary>{c.name}</summary>
+            {stale && (
+              <p className="notice">
+                Your draft changed. Apply is disabled; refinement will use your
+                current edited draft.
+              </p>
+            )}
+            <p>{preview.plan.context}</p>
+            {preview.plan.competencies.map((c) => (
+              <details className="competency-editor" key={c.id}>
+                <summary>
+                  {c.name} · Weight {c.weight}
+                  {c.critical ? " · Critical" : ""}
+                </summary>
                 <p>{c.expectation}</p>
+                <p>{c.rationale}</p>
                 <dl>
-                  <dt>Below</dt>
-                  <dd>{c.below}</dd>
-                  <dt>Meets</dt>
-                  <dd>{c.meets}</dd>
-                  <dt>Exceeds</dt>
-                  <dd>{c.exceeds}</dd>
+                  {(preview.plan.rubric_version === 2
+                    ? ([
+                        "below",
+                        "limited",
+                        "partial",
+                        "meets",
+                        "exceeds",
+                      ] as const)
+                    : (["below", "meets", "exceeds"] as const)
+                  ).map((key) => (
+                    <div key={key}>
+                      <dt>{key}</dt>
+                      <dd>{c[key]}</dd>
+                    </div>
+                  ))}
                 </dl>
               </details>
             ))}
-            <p>
-              <strong>Style:</strong> {suggestion.tone}. {suggestion.difficulty}
-              . Follow-up depth: {suggestion.follow_up_depth}.
-            </p>
-            {suggestion.guidance && <p>{suggestion.guidance}</p>}
-            <h4>Assumptions to check</h4>
-            {suggestion.assumptions.length ? (
+            <h4>Proposed questions</h4>
+            {preview.plan.questions.map((q) => (
+              <p key={q.id}>
+                {q.text} · {q.expected_seconds}s
+                {q.verbatim ? " · Verbatim" : ""}
+              </p>
+            ))}
+            {!!preview.changes.length && (
+              <p>Changed: {preview.changes.join(", ")}</p>
+            )}
+            {!!preview.assumptions.length && (
               <ul>
-                {suggestion.assumptions.map((a, i) => (
-                  <li key={i}>{a}</li>
+                {preview.assumptions.map((text, i) => (
+                  <li key={i}>{text}</li>
                 ))}
               </ul>
-            ) : (
-              <p>
-                No assumptions reported. Review every field before publishing.
-              </p>
             )}
-            {(Object.keys(groups) as Group[]).map((group) => (
-              <label className="check" key={group}>
-                <input
-                  type="checkbox"
-                  checked={selected.includes(group) && !changed(group)}
-                  disabled={!!changed(group)}
-                  onChange={(e) =>
-                    setSelected((s) =>
-                      e.target.checked
-                        ? [...s, group]
-                        : s.filter((x) => x !== group),
-                    )
-                  }
-                />
-                {groups[group].label}
-                {changed(group) && (
-                  <small> — kept your edits made while generating</small>
-                )}
-              </label>
-            ))}
-            <div className="actions">
-              <button
-                type="button"
-                className="button secondary small"
-                disabled={!selected.some((g) => !changed(g))}
-                onClick={apply}
-              >
-                Apply selected to draft
-              </button>
-              <button
-                type="button"
-                className="text-button"
-                onClick={() => setSuggestion(null)}
-              >
-                Discard suggestion
-              </button>
-            </div>
-            <p className="subtle">
-              Review the editable fields below, then save. Nothing is published
-              automatically.
-            </p>
-          </div>
+            <fieldset>
+              <legend>Choose changes to apply</legend>
+              {(Object.keys(groups) as Group[]).map((group) => (
+                <label className="check" key={group}>
+                  <input
+                    type="checkbox"
+                    checked={selected.includes(group)}
+                    onChange={(e) =>
+                      setSelected((s) =>
+                        e.target.checked
+                          ? [...s, group]
+                          : s.filter((g) => g !== group),
+                      )
+                    }
+                  />
+                  {groups[group].label}
+                </label>
+              ))}
+            </fieldset>
+            <button
+              type="button"
+              className="button secondary small"
+              disabled={busy || applying || stale || !selected.length}
+              onClick={apply}
+            >
+              {applying ? "Validating changes…" : "Apply selected changes"}
+            </button>
+          </section>
         )}
+        <label>
+          Refine plan
+          <textarea
+            rows={2}
+            maxLength={6000}
+            value={instruction}
+            disabled={busy}
+            onChange={(e) => setInstruction(e.target.value)}
+            placeholder="Keep the five-minute cap and first question. Replace theory with a practical debugging scenario."
+          />
+        </label>
+        <button
+          type="button"
+          className="button secondary small"
+          disabled={
+            busy || uploading || applying || instruction.trim().length < 3
+          }
+          onClick={() => generate(true)}
+        >
+          Refine plan
+        </button>
       </div>
     </details>
   );

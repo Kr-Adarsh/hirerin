@@ -77,6 +77,7 @@ export function PlanEditor({
   const [plan, setPlan] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [contextRevision, setContextRevision] = useState(0);
   const [removalError, setRemovalError] = useState<{
     id: string;
     message: string;
@@ -171,6 +172,7 @@ export function PlanEditor({
     }));
 
   function resetToSaved() {
+    setContextRevision((value) => value + 1);
     setPlan(structuredClone(initial));
     setRemovalError(null);
     setError("");
@@ -248,6 +250,7 @@ export function PlanEditor({
       className="editor"
     >
       <AutoConfigure
+        key={contextRevision}
         plan={plan}
         onApply={(patch) => {
           setPlan((p) => ({ ...p, ...patch }));

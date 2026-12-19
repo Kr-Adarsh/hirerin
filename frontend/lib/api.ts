@@ -1,9 +1,4 @@
-export async function api<T = unknown>(
-  path: string,
-  method = "GET",
-  body?: unknown,
-  revision?: number,
-): Promise<T> {
+export function csrfToken() {
   const csrf =
     typeof document === "undefined"
       ? ""
@@ -11,14 +6,25 @@ export async function api<T = unknown>(
           .split("; ")
           .find((c) => c.startsWith("hirerin_csrf="))
           ?.split("=")[1] || "";
+  return decodeURIComponent(csrf);
+}
+
+export async function api<T = unknown>(
+  path: string,
+  method = "GET",
+  body?: unknown,
+  revision?: number,
+  signal?: AbortSignal,
+): Promise<T> {
   const response = await fetch("/api" + path, {
     method,
     credentials: "same-origin",
     cache: "no-store",
+    signal,
     headers: {
       "Content-Type": "application/json",
       ...(revision === undefined ? {} : { "If-Match": String(revision) }),
-      ...(method !== "GET" ? { "X-CSRF-Token": decodeURIComponent(csrf) } : {}),
+      ...(method !== "GET" ? { "X-CSRF-Token": csrfToken() } : {}),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
