@@ -315,7 +315,7 @@ def test_clarification_keeps_the_required_target_and_silence_does_not_reask_it(c
         )
 
 
-def test_forced_next_verbatim_question_still_records_the_previous_real_answer(client, monkeypatch):
+def test_next_verbatim_question_interprets_and_records_the_previous_real_answer(client, monkeypatch):
     from conftest import csrf, login
 
     login(client)
@@ -335,6 +335,9 @@ def test_forced_next_verbatim_question_still_records_the_previous_real_answer(cl
     with socket(client, share) as ws:
         heard(ws)
         listening(client, attempt["id"])
+        states = install_model(
+            client, monkeypatch, [{"action": "ask", "required_question_id": "recovery-question"}]
+        )
         query(
             client,
             "UPDATE attempts SET deadline=now()+interval '100 seconds' WHERE id=%s RETURNING id",
@@ -347,7 +350,7 @@ def test_forced_next_verbatim_question_still_records_the_previous_real_answer(cl
         assert query(client, "SELECT covered_questions FROM attempts WHERE id=%s", (attempt["id"],))[0][
             "covered_questions"
         ] == ["checkout-retry"]
-        assert client.app.state.models.calls == []
+        assert len(states) == 1 and states[0]["state"]["turn_completion_required"]
 
 
 def test_deadline_overlapping_end_drain_saves_prefix_once_and_finishes(client):

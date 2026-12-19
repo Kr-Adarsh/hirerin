@@ -76,8 +76,10 @@ async def settle(instance):
     await asyncio.wait_for(asyncio.gather(*list(instance.finalizers)), 1)
 
 
-@pytest.mark.parametrize("pause", [2, 4, 8])
-async def test_unfinished_pause_stays_one_capture_and_never_publishes_a_premature_answer(monkeypatch, pause):
+@pytest.mark.parametrize("pause", [0.8, 1.2, 1.7])
+async def test_short_unfinished_pause_stays_one_capture_before_semantic_continuation_window(
+    monkeypatch, pause
+):
     instance, captures, answers, states, errors, _, calls = input_fixture(monkeypatch, ["WAIT", "COMPLETE"])
     try:
         await feed(instance, 4, True)
@@ -150,7 +152,7 @@ async def test_expired_wait_preserves_partial_without_inventing_recognition_unce
         await settle(instance)
         await instance.flush_waiting()
         assert len(answers) == 1
-        assert answers[0][1]["unfinished"] and answers[0][1]["silence_no_response"]
+        assert answers[0][1]["unfinished"] and "silence_no_response" not in answers[0][1]
         assert not answers[0][1]["uncertain"]
     finally:
         await instance.close()
@@ -241,8 +243,8 @@ async def test_close_preserves_confirmed_active_and_finalizing_prefix_once(monke
         await instance.close()
 
 
-@pytest.mark.parametrize("pause", [2, 4, 8])
-async def test_matched_legacy_vad_publishes_mid_pause_but_wait_keeps_collecting(monkeypatch, pause):
+@pytest.mark.parametrize("pause", [1.2, 1.4, 1.7])
+async def test_matched_legacy_vad_publishes_before_the_semantic_continuation_window(monkeypatch, pause):
     counts = []
     for smart in [False, True]:
         instance, _, answers, _, _, _, _ = input_fixture(monkeypatch, ["WAIT"])

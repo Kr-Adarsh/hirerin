@@ -151,7 +151,16 @@ class Store:
         )
 
     async def commit_answer(
-        self, attempt_id, owner, request_id, text, elapsed_ms, metadata, *, preserve_partial=False
+        self,
+        attempt_id,
+        owner,
+        request_id,
+        text,
+        elapsed_ms,
+        metadata,
+        *,
+        preserve_partial=False,
+        pending=False,
     ):
         async with self.pool.connection() as conn, conn.transaction():
             attempt = await (
@@ -170,30 +179,111 @@ class Store:
                 raise Conflict("The active interview connection has expired.")
             previous = await (
                 await conn.execute(
-                    "SELECT * FROM turns WHERE attempt_id=%s AND request_id=%s", (attempt_id, request_id)
+                    """SELECT * FROM turns WHERE attempt_id=%s AND
+                    (request_id=%s OR metadata->'input_fingerprints' ? %s)""",
+                    (attempt_id, request_id, request_id),
                 )
             ).fetchone()
             if previous:
+                fingerprint = previous["metadata"].get("input_fingerprints", {}).get(request_id)
+                if (fingerprint and fingerprint != digest(text)) or (
+                    not fingerprint and previous["text"] != text
+                ):
+                    raise Conflict("This answer retry differs from the saved answer.")
                 return previous, False
-            # Finalization saves only confirmed pre-deadline speech, never new input.
             if preserve_partial:
                 elapsed_ms = min(
                     elapsed_ms, int((attempt["deadline"] - attempt["started_at"]).total_seconds() * 1000)
                 )
-            turn_id = identifier()
-            turn = await (
+            metadata = {**metadata, "input_fingerprints": {request_id: digest(text)}}
+            continuation = None
+            if pending:
+                metadata["completion_state"] = "pending"
+                candidate = await (
+                    await conn.execute(
+                        "SELECT * FROM turns WHERE attempt_id=%s AND speaker='candidate' ORDER BY sequence DESC LIMIT 1",
+                        (attempt_id,),
+                    )
+                ).fetchone()
+                if (
+                    candidate
+                    and candidate["metadata"].get("completion_state") in {"pending", "held", "complete"}
+                    and not candidate["metadata"].get("uncertain")
+                    and candidate["metadata"].get("conversation_kind")
+                    not in {"thinking", "repeat", "clarification"}
+                ):
+                    heard = await (
+                        await conn.execute(
+                            """SELECT id FROM turns WHERE attempt_id=%s AND sequence>%s
+                        AND speaker='interviewer' AND
+                        ((heard_text!='' AND metadata->>'action' NOT IN ('wait','listen')) OR metadata->>'action'='finish') LIMIT 1""",
+                            (attempt_id, candidate["sequence"]),
+                        )
+                    ).fetchone()
+                    if not heard:
+                        continuation = candidate
+            if continuation:
+                text = continuation["text"] + " " + text
+                if len(text) > self.settings.max_answer_chars:
+                    raise Conflict("Please split this answer into shorter parts.")
+                fingerprints = {
+                    **continuation["metadata"].get("input_fingerprints", {}),
+                    **metadata["input_fingerprints"],
+                }
+                metadata = {
+                    **continuation["metadata"],
+                    **metadata,
+                    "input_fingerprints": fingerprints,
+                    "boundary": "continued_capture",
+                }
+                metadata.pop("unfinished", None)
+                metadata.pop("silence_no_response", None)
+                metadata.pop("wait_seconds", None)
+                turn = await (
+                    await conn.execute(
+                        """UPDATE turns SET text=%s,elapsed_ms=%s,metadata=%s
+                    WHERE id=%s RETURNING *""",
+                        (text, elapsed_ms, Jsonb(metadata), continuation["id"]),
+                    )
+                ).fetchone()
+                # An unheard response belongs to the earlier input revision and cannot be replayed.
                 await conn.execute(
-                    """INSERT INTO turns(id,attempt_id,request_id,speaker,text,elapsed_ms,metadata)
-                VALUES(%s,%s,%s,'candidate',%s,%s,%s) RETURNING *""",
-                    (turn_id, attempt_id, request_id, text, elapsed_ms, Jsonb(metadata)),
+                    """UPDATE turns SET metadata=metadata||'{"superseded_by_continuation":true}'
+                    WHERE attempt_id=%s AND sequence>%s AND speaker='interviewer' AND heard_text=''""",
+                    (attempt_id, continuation["sequence"]),
                 )
-            ).fetchone()
+            else:
+                turn = await (
+                    await conn.execute(
+                        """INSERT INTO turns(id,attempt_id,request_id,speaker,text,elapsed_ms,metadata)
+                    VALUES(%s,%s,%s,'candidate',%s,%s,%s) RETURNING *""",
+                        (identifier(), attempt_id, request_id, text, elapsed_ms, Jsonb(metadata)),
+                    )
+                ).fetchone()
             await conn.execute(
                 """UPDATE attempts SET revision=revision+1,pending_turn_id=%s,response_state='pending'
                 WHERE id=%s""",
-                (turn_id, attempt_id),
+                (turn["id"], attempt_id),
             )
             return turn, True
+
+    async def resolve_candidate(
+        self, attempt_id, owner, turn_id, revision, state, kind=None, wait_seconds=None
+    ):
+        metadata = {"completion_state": state}
+        if state in {"held", "incomplete"}:
+            metadata["unfinished"] = True
+        if state == "held":
+            metadata["wait_seconds"] = wait_seconds
+        if kind:
+            metadata["conversation_kind"] = kind
+        return await self.one(
+            """WITH owned AS (SELECT id FROM attempts WHERE id=%s AND owner_id=%s
+            AND lease_until>now() AND status='active' AND deadline>now() AND revision=%s FOR UPDATE)
+            UPDATE turns t SET metadata=(t.metadata-'unfinished'-'silence_no_response')||%s
+            FROM owned WHERE t.id=%s AND t.attempt_id=owned.id RETURNING t.*""",
+            (attempt_id, owner, revision, Jsonb(metadata), turn_id),
+        )
 
     async def save_question(self, attempt_id, owner, request_id, text, generation, metadata):
         return await self.one(
@@ -221,6 +311,11 @@ class Store:
                 """UPDATE attempts SET status='processing', ended_at=now(), finish_reason=%s,
                 owner_id=NULL,lease_until=NULL,response_state='idle' WHERE id=%s""",
                 (reason, attempt_id),
+            )
+            await conn.execute(
+                """UPDATE turns SET metadata=metadata||'{"completion_state":"incomplete","unfinished":true}'
+                WHERE attempt_id=%s AND speaker='candidate' AND metadata->>'completion_state' IN ('pending','held')""",
+                (attempt_id,),
             )
             await conn.execute(
                 "INSERT INTO evaluation_jobs(attempt_id) VALUES(%s) ON CONFLICT DO NOTHING", (attempt_id,)

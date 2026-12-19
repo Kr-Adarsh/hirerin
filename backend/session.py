@@ -9,7 +9,7 @@ import anyio
 from psycopg.types.json import Jsonb
 
 from backend.controller import INTRODUCTION, action_stream, live_context, question_progress
-from backend.db import Conflict, now
+from backend.db import Conflict, digest, now
 from backend.models import AnalysisInput, AnalysisResult, LiveAction, Plan, identifier
 from backend.providers import ProviderError
 from backend.voice import SpeechInput
@@ -120,7 +120,7 @@ class VoiceSession:
         await self.send({"type": "state", "state": "listening"})
 
     async def input_state(self, state, arm=True):
-        if arm:
+        if arm and not (state == "collecting" and getattr(self.input, "waiting_reason", None) == "acoustic"):
             self.quiet_since = time.monotonic() if state == "collecting" else None
             if state == "collecting":
                 self.quiet_stage = 0
@@ -192,11 +192,31 @@ class VoiceSession:
             ):
                 return
             if control == "advance" and self.listening_target:
+                turns = await self.store.transcript(self.attempt_id)
+                target = next((t for t in turns if t["id"] == self.listening_target), None)
+                partial = next(
+                    (
+                        t
+                        for t in reversed(turns)
+                        if t["speaker"] == "candidate"
+                        and target
+                        and t["sequence"] > target["sequence"]
+                        and t["text"]
+                        and t["metadata"].get("conversation_kind")
+                        not in {"thinking", "repeat", "clarification"}
+                    ),
+                    None,
+                )
+                marker = {"silence_partial_answer": True} if partial else {"silence_no_response": True}
+                if partial and partial["metadata"].get("completion_state") == "held":
+                    attempt = await self.store.attempt(self.attempt_id)
+                    await self.store.resolve_candidate(
+                        self.attempt_id, self.owner, partial["id"], attempt["revision"], "incomplete"
+                    )
                 await self.store.execute(
-                    """UPDATE turns SET metadata=metadata||'{"silence_no_response":true}'
-                    WHERE id=%s AND attempt_id=%s AND EXISTS(SELECT 1 FROM attempts
-                    WHERE id=%s AND owner_id=%s AND lease_until>now() AND status='active')""",
-                    (self.listening_target, self.attempt_id, self.attempt_id, self.owner),
+                    """UPDATE turns SET metadata=metadata||%s WHERE id=%s AND attempt_id=%s
+                    AND EXISTS(SELECT 1 FROM attempts WHERE id=%s AND owner_id=%s AND lease_until>now() AND status='active')""",
+                    (Jsonb(marker), self.listening_target, self.attempt_id, self.attempt_id, self.owner),
                 )
             if version != self.quiet_version or self.closed:
                 return
@@ -233,11 +253,15 @@ class VoiceSession:
         request_id = request_id or metadata.get("input_request_id")
         if request_id:
             existing = await self.store.one(
-                "SELECT id,text FROM turns WHERE attempt_id=%s AND request_id=%s",
-                (self.attempt_id, request_id),
+                """SELECT id,text,metadata FROM turns WHERE attempt_id=%s AND
+                (request_id=%s OR metadata->'input_fingerprints' ? %s)""",
+                (self.attempt_id, request_id, request_id),
             )
             if existing:
-                if existing["text"] != text.strip():
+                fingerprint = existing.get("metadata", {}).get("input_fingerprints", {}).get(request_id)
+                if (fingerprint and fingerprint != digest(text.strip())) or (
+                    not fingerprint and existing["text"] != text.strip()
+                ):
                     raise ProviderError(
                         "conflicting_retry",
                         "This answer retry differs from the saved answer. Please reconnect.",
@@ -257,14 +281,17 @@ class VoiceSession:
             elapsed,
             metadata,
             preserve_partial=self.ending and bool(metadata.get("continuation_incomplete")),
+            pending=not self.ending
+            and not self.closed
+            and not metadata.get("continuation_incomplete", False),
         )
-        await self.send({"type": "answer_saved", "turn_id": turn["id"], "request_id": turn["request_id"]})
+        await self.send(
+            {"type": "answer_saved", "turn_id": turn["id"], "request_id": request_id or turn["request_id"]}
+        )
         if created:
             self.last_answer_mono = time.monotonic()
-            if self.settings.analyst_enabled and not self.ending and not self.closed:
-                task = asyncio.create_task(self.analyze(turn))
-                self.analyses.add(task)
-                task.add_done_callback(self.analyses.discard)
+        if not created:
+            return
         if not self.ending and not self.silence_advancing:
             await self.launch_response()
 
@@ -278,7 +305,8 @@ class VoiceSession:
         )
         attempt["covered_questions"] = covered
         await self.store.execute(
-            "UPDATE turns SET metadata=metadata-'silence_no_response' WHERE id=%s", (turn["id"],)
+            "UPDATE turns SET metadata=metadata-'silence_no_response'-'silence_partial_answer' WHERE id=%s",
+            (turn["id"],),
         )
 
     async def launch_response(self, repeat=False, control=None):
@@ -303,7 +331,11 @@ class VoiceSession:
             if not attempt or attempt["status"] != "active":
                 return
             plan = Plan.model_validate(attempt["plan"])
-            turns = await self.store.transcript(self.attempt_id)
+            turns = [
+                t
+                for t in await self.store.transcript(self.attempt_id)
+                if not t["metadata"].get("superseded_by_continuation")
+            ]
             remaining = (attempt["deadline"] - now()).total_seconds()
             if remaining <= 0:
                 await self.finish("deadline")
@@ -325,7 +357,11 @@ class VoiceSession:
                 dict.fromkeys(
                     qid
                     for t in turns
-                    if t["metadata"].get("silence_no_response") and (qid := required_id(plan, t))
+                    if (
+                        t["metadata"].get("silence_no_response")
+                        or t["metadata"].get("silence_partial_answer")
+                    )
+                    and (qid := required_id(plan, t))
                 )
             )
             addressed = list(
@@ -344,7 +380,18 @@ class VoiceSession:
                 "objective_id": objective,
                 "covered_questions": addressed,
                 "unanswered_required_ids": no_response,
-                "silence_event": "no_response_after_checkin" if control == "advance" else None,
+                "silence_event": (
+                    "partial_answer_after_checkin"
+                    if last_candidate and last_candidate["metadata"].get("unfinished")
+                    else "no_response_after_checkin"
+                )
+                if control == "advance"
+                else None,
+                "turn_completion_required": bool(
+                    last_candidate
+                    and last_candidate["metadata"].get("completion_state") == "pending"
+                    and not control
+                ),
                 "remaining_seconds": remaining,
                 "required_question_id": unanswered[0].id if unanswered else None,
                 "permitted_actions": [],
@@ -396,7 +443,9 @@ class VoiceSession:
             elif control == "advance":
                 fixed_action = None
                 state["permitted_actions"] = [
-                    a for a in state["permitted_actions"] if a not in {"probe", "wait", "repeat", "clarify"}
+                    a
+                    for a in state["permitted_actions"]
+                    if a not in {"probe", "wait", "listen", "repeat", "clarify"}
                 ]
             elif replay:
                 fixed = replay["text"].removeprefix(INTRODUCTION + " ") if repeat else replay["text"]
@@ -409,6 +458,7 @@ class VoiceSession:
             elif (
                 required
                 and required.verbatim
+                and not state["turn_completion_required"]
                 and (not turns or remaining <= sum(q.expected_seconds for q in unanswered))
             ):
                 fixed = f"{INTRODUCTION} {required.text.strip()}" if not turns else required.text
@@ -512,12 +562,8 @@ class VoiceSession:
             producer = asyncio.create_task(produce())
             accumulated, action, question, audio_seconds, audio_start = "", None, None, 0, None
             try:
-                connection = (
-                    self.speech.connection(self.metric)
-                    if hasattr(self.speech, "connection")
-                    else contextlib.nullcontext(self.speech)
-                )
-                async with connection as speech:
+                async with contextlib.AsyncExitStack() as stack:
+                    speech = None
                     while True:
                         kind, value = await queue.get()
                         if generation != self.generation or self.closed:
@@ -535,17 +581,38 @@ class VoiceSession:
                                     "repeat": "repeat",
                                     "clarify": "clarification",
                                 }.get(action.action)
-                                if kind:
-                                    await self.store.execute(
-                                        "UPDATE turns SET metadata=metadata||%s WHERE id=%s AND attempt_id=%s",
-                                        (
-                                            Jsonb({"conversation_kind": kind}),
-                                            last_candidate["id"],
-                                            self.attempt_id,
-                                        ),
+                                if last_candidate["metadata"].get("completion_state") in {"pending", "held"}:
+                                    resolved = await self.store.resolve_candidate(
+                                        self.attempt_id,
+                                        self.owner,
+                                        last_candidate["id"],
+                                        attempt["revision"],
+                                        "held" if action.action == "listen" else "complete",
+                                        kind,
+                                        action.wait_seconds,
                                     )
-                                else:
+                                    if not resolved or generation != self.generation or self.closed:
+                                        return
+                                    await self.metric(
+                                        "semantic_decision_ms", (time.monotonic() - started) * 1000
+                                    )
+                                if action.action == "listen":
+                                    self.quiet_stage = 0
+                                    self.input.holding = self.input.waiting = True
+                                    self.input.waiting_reason = "semantic"
+                                    await self.metric("semantic_hold", 1)
+                                    await self.input_state("collecting")
+                                    self.quiet_limit = action.wait_seconds or self.settings.thinking_seconds
+                                    return
+                                if not kind:
                                     await self.mark_addressed(attempt, addressable, technical)
+                                    await self.metric("semantic_complete", 1)
+                                    if self.settings.analyst_enabled and not self.ending and not self.closed:
+                                        analysis_task = asyncio.create_task(self.analyze(last_candidate))
+                                        self.analyses.add(analysis_task)
+                                        analysis_task.add_done_callback(self.analyses.discard)
+                            if generation != self.generation or self.closed:
+                                return
                             if action.objective_id:
                                 await self.store.execute(
                                     "UPDATE attempts SET current_objective=%s WHERE id=%s AND owner_id=%s",
@@ -608,6 +675,13 @@ class VoiceSession:
                             },
                             generation,
                         )
+                        if speech is None:
+                            connection = (
+                                self.speech.connection(self.metric)
+                                if hasattr(self.speech, "connection")
+                                else contextlib.nullcontext(self.speech)
+                            )
+                            speech = await stack.enter_async_context(connection)
                         async for pcm in speech.stream(value, self.metric):
                             if audio_start is None:
                                 audio_start = time.monotonic()
@@ -873,7 +947,13 @@ class VoiceSession:
             turns = await self.store.transcript(attempt_id)
             technical = technical_turn(turns)
             self.listening_target = technical["id"] if technical else None
+            turns = [t for t in turns if not t["metadata"].get("superseded_by_continuation")]
             previous = turns[-1] if turns else None
+            resume_held = bool(
+                previous
+                and previous["speaker"] == "candidate"
+                and previous["metadata"].get("completion_state") == "held"
+            )
             resume_wait = (
                 previous
                 and previous["speaker"] == "interviewer"
@@ -894,6 +974,16 @@ class VoiceSession:
                 self.listening_target = technical["id"] if technical else None
                 if hasattr(self.input, "holding"):
                     self.input.holding = self.input.waiting = True
+            if resume_held:
+                self.current_action = LiveAction(
+                    action="listen", wait_seconds=previous["metadata"].get("wait_seconds")
+                )
+                self.quiet_since = time.monotonic()
+                self.quiet_limit = self.current_action.wait_seconds or self.settings.thinking_seconds
+                self.input.holding = self.input.waiting = True
+                self.input.waiting_reason = "semantic"
+            elif resume_wait:
+                self.input.waiting_reason = "semantic"
             self.maintenance = asyncio.create_task(self.monitor())
             await self.send(
                 {
@@ -902,10 +992,10 @@ class VoiceSession:
                     "deadline": attempt["deadline"].isoformat(),
                     "server_time": now().isoformat(),
                     "sample_rate": 16000,
-                    "state": "waiting" if resume_wait else "listening",
+                    "state": "collecting" if resume_held else "waiting" if resume_wait else "listening",
                 }
             )
-            if not resume_wait:
+            if not resume_wait and not resume_held:
                 await self.launch_response(repeat=attempt["response_state"] == "idle")
             while not self.closed:
                 incoming = await self.ws.receive()

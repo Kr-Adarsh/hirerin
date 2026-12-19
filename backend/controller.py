@@ -22,10 +22,13 @@ class InterviewState(TypedDict):
     probe_budget_remaining: int
     unanswered_required_ids: list[str]
     silence_event: str | None
+    turn_completion_required: bool
 
 
 def boundaries(state):
-    actions = ["ask", "clarify", "probe", "move_on", "wait", "repeat", "finish"]
+    actions = ["ask", "clarify", "probe", "move_on", "wait", "listen", "repeat", "finish"]
+    if state.get("turn_completion_required") is False:
+        actions.remove("listen")
     if state.get("probe_budget_remaining", 1) <= 0:
         actions.remove("probe")
     if state["remaining_seconds"] <= 0:
@@ -62,7 +65,12 @@ Your spoken turn has a single purpose. For a vague answer, request a concrete ex
 Probe a specific unresolved claim, ask for an example or change one constraint. Credit corrections; distinguish independent guarantees.
 Test a consequence or failure of the candidate's own approach. Don't introduce the missing solution mechanism as a hint;
 ask how their stated approach behaves in that situation and let them identify the mechanism.
-Allow thinking pauses. If the candidate asks for time, use wait. Honour a pass. Clarify uncertain transcription before judging it.
+Conversational completeness is separate from technical correctness: a weak, mistaken or insufficient answer can be finished.
+For every new candidate input, first decide whether their conversational thought is finished, regardless of the acoustic endpoint.
+Choose listen for a genuinely unfinished thought. Output only its JSON header; remain SILENT, without acknowledgment or a question.
+A confirmed transcript supplied after an acoustic WAIT may already be a complete answer; respond normally when it is.
+Do not wait for a correct or exhaustive solution. No inference about intent from punctuation alone.
+Allow thinking pauses. If the candidate explicitly asks for time, use wait. Honour a pass. Clarify uncertain transcription before judging it.
 First distinguish a substantive answer from a social comment, audio problem, repeat request, thinking pause or pass.
 For a request to hear the previous turn again, choose repeat; the controller replays its saved text. Do not ask a new probe.
 Audio trouble and social comments are not technical answers. Resolve them before returning to scored questioning.
@@ -99,7 +107,7 @@ def question_progress(plan, turns):
         answers = []
         for following in turns[index + 1 :]:
             if following["speaker"] == "interviewer" and following["heard_text"]:
-                if following.get("metadata", {}).get("action") not in {"wait", "clarify", "repeat"}:
+                if following.get("metadata", {}).get("action") not in {"wait", "listen", "clarify", "repeat"}:
                     break
             if following["speaker"] == "candidate" and following["text"]:
                 answers.append(following)
@@ -156,6 +164,8 @@ def live_context(attempt, turns, state, analysis=None):
                     "uncertain": turn.get("metadata", {}).get("uncertain", False),
                     "conversation_kind": turn.get("metadata", {}).get("conversation_kind"),
                     "unfinished": turn.get("metadata", {}).get("unfinished", False),
+                    "completion_state": turn.get("metadata", {}).get("completion_state"),
+                    "acoustic_endpoint": turn.get("metadata", {}).get("acoustic_endpoint"),
                 }
             )
     recent = history[-8:]
@@ -185,6 +195,11 @@ def live_context(attempt, turns, state, analysis=None):
     if analysis:
         context["advisory_analysis"] = analysis
     policy = LIVE_POLICY
+    if state.get("silence_event") == "partial_answer_after_checkin":
+        policy += """\nThe candidate gave confirmed partial evidence and did not continue after a thinking window/check-in.
+This is not no-response or an incorrect answer. Preserve what they demonstrated and move to a different aspect.
+Do not ask another check-in or demand a completed answer. Do not repeat the earlier question.
+"""
     if state.get("silence_event") == "no_response_after_checkin":
         policy += """\nA connected, unmuted candidate did not continue after a thinking window and one gentle check-in.
 Any unfinished transcript is partial evidence, not a completed or incorrect answer. Do not invent a candidate pass.
@@ -204,7 +219,7 @@ A request to think, repeat or clarify takes priority: do not advance while the c
         history
         and history[-1]["speaker"] == "candidate"
         and history[-1]["uncertain"]
-        and state.get("silence_event") != "no_response_after_checkin"
+        and not state.get("silence_event")
     ):
         policy += """\nThe latest candidate transcript is flagged UNCONFIRMED by the recognition layer.
 Your next turn must clarify their wording: ask them to restate or explain what they said.
@@ -249,7 +264,7 @@ async def action_stream(models, messages, state, plan, *, provider="groq", on_to
                     q.id for q in plan.questions
                 }:
                     raise ProviderError("unknown_question")
-                if action.action in {"wait", "repeat", "clarify"}:
+                if action.action in {"wait", "listen", "repeat", "clarify"}:
                     action.covered_question_ids = []
                 natural_topics = {q.id for q in plan.questions if not q.verbatim}
                 newly_covered = set(action.covered_question_ids) - set(state["covered_questions"])
@@ -274,6 +289,8 @@ async def action_stream(models, messages, state, plan, *, provider="groq", on_to
                     yield "phrase", repeated["text"]
                     return
                 yield "action", action
+                if action.action == "listen":
+                    return
                 if action.action == "finish":
                     yield "phrase", CLOSING
                     return

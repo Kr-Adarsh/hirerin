@@ -279,6 +279,7 @@ class SpeechInput:
         self.endpoint_failed = False
         self.holding = False
         self.waiting = False
+        self.waiting_reason = None
         self.in_speech = False
 
     @property
@@ -297,10 +298,10 @@ class SpeechInput:
             if self.on_state:
                 await self.on_state(state)
 
-    def end_capture(self):
+    def end_capture(self, reason=None):
         capture, self.capture = self.capture, None
         self.voiced = 0
-        task = asyncio.create_task(self._finish(capture))
+        task = asyncio.create_task(self._finish(capture, reason))
         self.finalizers.add(task)
         self.finishing[task] = [capture, False]
         task.add_done_callback(self.finalizers.discard)
@@ -317,16 +318,35 @@ class SpeechInput:
             return
         if result.action == "WAIT":
             self.holding = self.waiting = True
+            self.waiting_reason = "acoustic"
             await self.metric("smart_turn_wait", 1)
             await self.state("collecting")
         elif result.action == "COMPLETE":
             self.holding = self.waiting = False
             await self.metric("turn_detection_ms", self.silence * 1000)
-            self.end_capture()
+            self.waiting_reason = None
+            self.end_capture("complete")
             await self.state("thinking")
         else:
             self.endpoint_failed = True
             await self.metric("smart_turn_fallback", 1)
+
+    async def publish_held(self):
+        async with self.result_lock:
+            if self.segments and not self.busy and not self.closed:
+                await self._result()
+
+    async def release_acoustic_wait(self):
+        self.holding = self.waiting = False
+        self.waiting_reason = None
+        await self.metric("acoustic_wait_release_ms", self.silence * 1000)
+        if self.capture:
+            self.end_capture("wait")
+        else:
+            task = asyncio.create_task(self.publish_held())
+            self.finalizers.add(task)
+            task.add_done_callback(self.finalizers.discard)
+        await self.state("thinking")
 
     async def hold(self):
         self.holding = self.waiting = True
@@ -361,6 +381,11 @@ class SpeechInput:
                 if self.decision and not self.decision.done():
                     self.decision.cancel()
             self.voiced = self.voiced + 0.032 if speech >= 0.7 else 0
+            self.silence = self.silence + 0.032 if speech < 0.7 else 0
+            if self.waiting_reason == "acoustic" and self.silence >= getattr(
+                self.settings, "continuation_silence_seconds", 1.8
+            ):
+                await self.release_acoustic_wait()
             if self.capture is None:
                 self.preroll.append(frame)
                 if self.voiced >= 0.128:
@@ -372,6 +397,7 @@ class SpeechInput:
                         if self.closed:
                             return
                         self.holding = self.waiting = False
+                        self.waiting_reason = None
                         self.in_speech = True
                         self.version += 1
                         self.endpoint_failed = False
@@ -389,11 +415,11 @@ class SpeechInput:
                 if speech >= 0.7 and self.voiced >= 0.128 and not self.in_speech:
                     self.in_speech = True
                     self.holding = self.waiting = False
+                    self.waiting_reason = None
                     await self.on_speech()
                     if self.closed:
                         return
                     await self.state("listening")
-                self.silence = self.silence + 0.032 if speech < 0.7 else 0
                 smart = self.endpoint and self.endpoint.available and not self.endpoint_failed
                 threshold = (
                     self.settings.turn_silence_seconds
@@ -402,7 +428,8 @@ class SpeechInput:
                 )
                 if self.duration >= 90:
                     self.holding = self.waiting = bool(smart)
-                    self.end_capture()
+                    self.waiting_reason = "acoustic" if smart else None
+                    self.end_capture("segment")
                     await self.state("collecting" if self.holding else "thinking")
                 elif self.silence >= threshold and smart:
                     self.in_speech = False
@@ -414,14 +441,17 @@ class SpeechInput:
                 elif self.silence >= threshold:
                     await self.metric("turn_detection_ms", self.silence * 1000)
                     self.holding = self.waiting = False
-                    self.end_capture()
+                    self.waiting_reason = None
+                    self.end_capture("vad")
                     await self.state("thinking")
 
-    async def _finish(self, capture):
+    async def _finish(self, capture, reason=None):
         # Arrival ordering is not conversation ordering: finalizers commit serially.
         async with self.result_lock:
             try:
                 text, metadata = await capture.finish()
+                if reason:
+                    metadata = {**metadata, "acoustic_endpoint": reason}
                 if not self.closed:
                     if (
                         sum(len(part) + 1 for part, _ in self.segments) + len(text)
@@ -449,6 +479,8 @@ class SpeechInput:
         segments = self.segments
         metadata = dict(segments[0][1])
         metadata["input_request_id"] = self.pending_id
+        if endpoint := segments[-1][1].get("acoustic_endpoint"):
+            metadata["acoustic_endpoint"] = endpoint
         metadata["uncertain"] = any(part.get("uncertain", False) for _, part in segments)
         if len(segments) > 1:
             metadata["boundary"] = "continued_capture"
@@ -457,7 +489,6 @@ class SpeechInput:
             metadata["uncertain"] = True
         if unfinished:
             metadata["unfinished"] = True
-            metadata["silence_no_response"] = True
 
         async def publish():
             try:

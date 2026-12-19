@@ -60,6 +60,9 @@ class Settings:
         default_factory=lambda: float(os.getenv("TURN_SILENCE_SECONDS", "0.64"))
     )
     vad_silence_seconds: float = field(default_factory=lambda: float(os.getenv("VAD_SILENCE_SECONDS", "1.1")))
+    continuation_silence_seconds: float = field(
+        default_factory=lambda: float(os.getenv("CONTINUATION_SILENCE_SECONDS", "1.8"))
+    )
     thinking_seconds: float = field(default_factory=lambda: float(os.getenv("THINKING_SECONDS", "10")))
     silence_grace_seconds: float = field(
         default_factory=lambda: float(os.getenv("SILENCE_GRACE_SECONDS", "9"))
@@ -81,6 +84,8 @@ class Settings:
             raise RuntimeError(
                 "Turn silence must be between 0.2 seconds and the VAD fallback (at most 3 seconds)."
             )
+        if not self.turn_silence_seconds <= self.continuation_silence_seconds <= 5:
+            raise RuntimeError("Continuation silence must be between the initial endpoint and 5 seconds.")
         if not 1 <= self.thinking_seconds <= 120 or not 1 <= self.silence_grace_seconds <= 60:
             raise RuntimeError("Thinking and silence grace periods are out of range.")
         if not 0.5 <= self.audio_stale_seconds <= 5:
