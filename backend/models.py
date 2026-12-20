@@ -177,18 +177,13 @@ class Evaluation(Model):
 
 
 class ConditionEvidence(Model):
-    counterexample: str | None = Field(
-        description="A concrete way the candidate quote could be true while this condition is false; null only when the quote rules that out.",
-        min_length=1,
-        max_length=2000,
-    )
     condition: str = Field(
         min_length=1,
         max_length=2000,
         description="A mandatory condition of the published description; preserve the meaning and scope.",
     )
     basis: Literal["direct", "equivalent", "inferred", "missing", "contradicted", "interviewer_only"]
-    evidence: list[Evidence | str] = Field(default_factory=list, max_length=12)
+    evidence: list[Evidence] = Field(default_factory=list, max_length=12)
 
 
 class AuditCheck(Model):
@@ -198,8 +193,14 @@ class AuditCheck(Model):
     conditions: list[ConditionEvidence] = Field(min_length=1, max_length=20)
 
 
+class AuditRejection(Model):
+    target: Literal["criterion", "qualification", "report"]
+    identity: str
+    reason: str = Field(min_length=1, max_length=2000)
+
+
 class EvidenceAudit(Model):
-    unsupported: list[str] = Field(default_factory=list)
+    unsupported: list[str | AuditRejection] = Field(default_factory=list)
     checks: list[AuditCheck] = Field(default_factory=list, max_length=32)
 
 

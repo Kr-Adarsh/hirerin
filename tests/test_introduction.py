@@ -547,3 +547,87 @@ def test_begin_capture_failure_can_retry_without_resetting_attempt(client, monke
         ws.send_json({"type": "end"})
         while ws.receive_json()["type"] != "completed":
             pass
+
+
+def test_post_welcome_answer_never_merges_into_introduction_turn(client):
+    _, share = published(client)
+    attempt = consent(client, share)
+    store = client.app.state.store
+    owner = "intro-merge-owner"
+    client.portal.call(store.claim, attempt["id"], owner)
+    client.portal.call(store.start, attempt["id"], owner)
+    intro_turn, created = client.portal.call(
+        lambda: store.commit_answer(
+            attempt["id"],
+            owner,
+            "intro-1",
+            "Hi, I am a final-year student building AI tools.",
+            1000,
+            {"conversation_kind": "introduction", "completion_state": "complete"},
+            pending=True,
+        )
+    )
+    assert created is True
+    # Post-welcome technical answer arrives before any interviewer turn is heard.
+    tech_turn, created = client.portal.call(
+        lambda: store.commit_answer(
+            attempt["id"],
+            owner,
+            "tech-1",
+            "Traditional programming uses explicit rules while ML learns patterns from data.",
+            3000,
+            {"completion_state": "complete"},
+            pending=False,
+        )
+    )
+    assert created is True
+    assert tech_turn["id"] != intro_turn["id"]
+    assert not reliable(intro_turn)
+    assert reliable(tech_turn)
+    assert tech_turn["metadata"].get("conversation_kind") is None
+    client.portal.call(store.release, attempt["id"], owner)
+
+
+def test_unheard_superseded_required_topic_cannot_be_marked_covered(client, monkeypatch):
+    login(client)
+    plan = example_plan().model_dump()
+    plan["questions"][0]["verbatim"] = False
+    created = client.post("/api/interviews", json=plan, headers=csrf(client)).json()
+    share = client.post(f"/api/interviews/{created['id']}/publish", json={}, headers=csrf(client)).json()[
+        "share_token"
+    ]
+    attempt = consent(client, share)
+
+    async def premature_cover_stream(messages, **kwargs):
+        yield (
+            json.dumps(
+                {
+                    "action": "ask",
+                    "objective_id": "reliable-writes",
+                    "required_question_id": "checkout-retry",
+                    "covered_question_ids": ["checkout-retry"],
+                }
+            )
+            + "\n"
+        )
+        yield "How would you make retries safe?"
+
+    monkeypatch.setattr(client.app.state.models, "stream", premature_cover_stream)
+    with socket(client, share) as ws:
+        heard(ws, begin=False)
+        assert ws.receive_json()["state"] == "waiting"
+        # First reply during welcome must not mark the non-verbatim required topic covered.
+        answer(ws, "I'm ready, let's begin.", "ready-1")
+        while True:
+            event = ws.receive_json()
+            if event["type"] == "phrase" and event["phase"] == "interview":
+                break
+        ws.send_json({"type": "end"})
+        while ws.receive_json()["type"] != "completed":
+            pass
+    assert (
+        query(client, "SELECT covered_questions FROM attempts WHERE id=%s", (attempt["id"],))[0][
+            "covered_questions"
+        ]
+        == []
+    )

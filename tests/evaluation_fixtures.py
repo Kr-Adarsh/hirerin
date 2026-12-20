@@ -15,10 +15,9 @@ def accepted_audit(messages):
             "description": item["selected_description"],
             "conditions": [
                 {
-                    "counterexample": None,
                     "condition": item["selected_description"],
                     "basis": "direct",
-                    "evidence": item.get("citation_ids", item.get("candidate_evidence", [])),
+                    "evidence": item.get("candidate_evidence", []),
                 }
             ],
         }
@@ -31,7 +30,6 @@ def accepted_audit(messages):
             "description": q["requirement"],
             "conditions": [
                 {
-                    "counterexample": None,
                     "condition": q["requirement"],
                     "basis": "direct",
                     "evidence": [

@@ -56,7 +56,7 @@ export async function api<T = unknown>(
   revision?: number,
   signal?: AbortSignal,
 ): Promise<T> {
-  const response = await fetch("/api" + path, {
+  const requestInit: RequestInit = {
     method,
     credentials: "same-origin",
     cache: "no-store",
@@ -67,7 +67,17 @@ export async function api<T = unknown>(
       ...(method !== "GET" ? { "X-CSRF-Token": csrfToken() } : {}),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  };
+  let response = await fetch("/api" + path, requestInit);
+  // Dev/tunnel proxies occasionally drop an idle keep-alive socket (ECONNRESET → 500/502).
+  if (
+    method === "GET" &&
+    !signal?.aborted &&
+    [500, 502, 503, 504].includes(response.status)
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    response = await fetch("/api" + path, requestInit);
+  }
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
     if (response.status === 422 && Array.isArray(data.detail)) {

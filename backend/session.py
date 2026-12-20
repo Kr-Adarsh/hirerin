@@ -662,18 +662,42 @@ class VoiceSession:
                                     "UPDATE attempts SET current_objective=%s WHERE id=%s AND owner_id=%s",
                                     (action.objective_id, self.attempt_id, self.owner),
                                 )
-                            if action.covered_question_ids and action.action not in {
-                                "wait",
-                                "repeat",
-                                "clarify",
-                            }:
-                                covered = list(
-                                    dict.fromkeys(attempt["covered_questions"] + action.covered_question_ids)
-                                )
-                                await self.store.execute(
-                                    "UPDATE attempts SET covered_questions=%s WHERE id=%s AND owner_id=%s",
-                                    (Jsonb(covered), self.attempt_id, self.owner),
-                                )
+                            if (
+                                action.covered_question_ids
+                                and not self.welcoming
+                                and action.action not in {
+                                    "wait",
+                                    "repeat",
+                                    "clarify",
+                                }
+                            ):
+                                unheard_required = {
+                                    t["metadata"].get("required_question_id")
+                                    for t in turns
+                                    if t["speaker"] == "interviewer"
+                                    and not t.get("heard_text")
+                                    and t["metadata"].get("required_question_id")
+                                }
+                                heard_required = {
+                                    t["metadata"].get("required_question_id")
+                                    for t in turns
+                                    if t["speaker"] == "interviewer"
+                                    and t.get("heard_text")
+                                    and not t["metadata"].get("superseded_by_continuation")
+                                    and t["metadata"].get("required_question_id")
+                                }
+                                blocked_required = unheard_required - heard_required
+                                valid_covered = [
+                                    qid for qid in action.covered_question_ids if qid not in blocked_required
+                                ]
+                                if valid_covered:
+                                    covered = list(
+                                        dict.fromkeys(attempt["covered_questions"] + valid_covered)
+                                    )
+                                    await self.store.execute(
+                                        "UPDATE attempts SET covered_questions=%s WHERE id=%s AND owner_id=%s",
+                                        (Jsonb(covered), self.attempt_id, self.owner),
+                                    )
                             continue
                         if generation != self.generation or self.closed:
                             return
