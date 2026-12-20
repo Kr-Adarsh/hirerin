@@ -2,10 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: {
-    default: "hireRin — Make the first conversation count",
-    template: "%s · hireRin",
-  },
+  title: "hireRin",
   description:
     "Thoughtful voice interviews. Clear criteria. Evidence you can review.",
 };

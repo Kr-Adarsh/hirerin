@@ -2,7 +2,7 @@ import { Nav } from "@/components/Nav";
 import { PublicFooter } from "@/components/PublicFooter";
 import styles from "@/components/public.module.css";
 
-export const metadata = { title: "Privacy and retention" };
+export const metadata = { title: "hireRin" };
 export default function Privacy() {
   return (
     <>

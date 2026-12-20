@@ -499,6 +499,10 @@ button.segment:hover {
 }
 .authAside :global(.hl) {
   color: var(--ink);
+  background: var(--mark);
+  padding: 1px 3px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 .authAside p {
   margin-top: 16px;

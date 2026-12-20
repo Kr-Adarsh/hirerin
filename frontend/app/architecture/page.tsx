@@ -7,7 +7,7 @@ import {
 } from "@/components/ArchitectureDiagrams";
 import styles from "@/components/public.module.css";
 
-export const metadata = { title: "Architecture" };
+export const metadata = { title: "hireRin" };
 export default function Architecture() {
   return (
     <>
