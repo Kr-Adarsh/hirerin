@@ -351,13 +351,13 @@ export function AssessmentView({
                         <h3>{skill?.name || `Criterion ${index + 1}`}</h3>
                       </div>
                       <div className={styles.badges}>
-                        <span className="badge">
-                          {a.status
-                            ? a.status === "assessed"
+                        {a.status !== "insufficient_evidence" && (
+                          <span className="badge">
+                            {a.status
                               ? "Assessed"
-                              : "Insufficient evidence"
-                            : coverage[a.coverage || ""] || a.coverage}
-                        </span>
+                              : coverage[a.coverage || ""] || a.coverage}
+                          </span>
+                        )}
                         <span
                           className={`badge ${(typeof a.rating === "number" ? a.rating >= 3 : a.rating === "meets" || a.rating === "exceeds") ? "positive" : ""}`}
                         >
@@ -406,10 +406,7 @@ export function AssessmentView({
                         </p>
                       )}
                       <details className={styles.anchors}>
-                        <summary>
-                          View frozen scoring anchors · version{" "}
-                          {attempt.plan_number || 1}
-                        </summary>
+                        <summary>Scoring guide</summary>
                         {skill && (
                           <dl>
                             {(attempt.plan.rubric_version === 2

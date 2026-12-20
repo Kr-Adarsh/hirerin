@@ -18,6 +18,7 @@ Credit self-corrections while preserving earlier conflicting evidence. Distingui
 Every substantive assessment requires candidate turn IDs and exact quotes supporting the stated claim.
 Copy every quote character-for-character from a candidate turn's text, preserving STT punctuation, capitalization, fillers and typos verbatim; never add ellipses (...), fix punctuation or clean up grammar.
 Interviewer-supplied words are not candidate evidence. Don't score accent, hesitation, pauses, network disruption or transcription uncertainty.
+If the candidate says they already answered after a repeated or interrupted question, treat it as a possible lost-audio or reconnect disruption rather than reluctance or refusal to elaborate.
 Separate coverage from performance. Untested is insufficient_evidence, never zero. Use only supplied competency IDs exactly once each.
 Below/meets/exceeds refer to the supplied anchors, not relative ranking. A self-reported qualification is not demonstrated skill.
 The selected rating must be supported against every substantive condition of its anchor. Evidence for one part cannot establish another untested part.

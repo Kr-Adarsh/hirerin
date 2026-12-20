@@ -108,10 +108,9 @@ class Capture:
     async def _run(self):
         headers = {
             "x-api-key-id": self.key,
-            "lang_code": "indic-auto",
+            "lang_code": "en-IN",
             "x-model": "prisma-v3.0",
             "x-language-candidates": "en-IN",
-            "x-format": "codemix",
             "x-sample-rate": "16000",
             "x-vad-threshold": "0.7",
             "x-min-speech-ms": "160",
