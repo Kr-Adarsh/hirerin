@@ -1,0 +1,283 @@
+from typing import Literal
+from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+def identifier():
+    return uuid4().hex
+
+
+class Model(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Competency(Model):
+    id: str = Field(default_factory=identifier, min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=120)
+    expectation: str = Field(min_length=1, max_length=2000)
+    below: str = Field(min_length=1, max_length=1000)
+    meets: str = Field(min_length=1, max_length=1000)
+    exceeds: str = Field(min_length=1, max_length=1000)
+    weight: float = Field(default=1, gt=0, le=100, allow_inf_nan=False)
+    limited: str = Field(default="", max_length=1000)
+    partial: str = Field(default="", max_length=1000)
+    critical: bool = False
+    rationale: str = Field(default="", max_length=1000)
+
+
+class Question(Model):
+    id: str = Field(default_factory=identifier, min_length=1, max_length=64)
+    text: str = Field(min_length=1, max_length=1000)
+    verbatim: bool = False
+    expected_seconds: int = Field(default=90, ge=10, le=1800)
+    competency_ids: list[str] = Field(default_factory=list, max_length=12)
+
+
+class Plan(Model):
+    rubric_version: Literal[1, 2] = 1
+    role: str = Field(min_length=1, max_length=120)
+    level: str = Field(default="Mid-level", min_length=1, max_length=80)
+    context: str = Field(default="", max_length=6000)
+    duration_seconds: int = Field(default=600, ge=1, le=1800)
+    language: Literal["en"] = "en"
+    competencies: list[Competency] = Field(min_length=1, max_length=12)
+    qualifications: list[str] = Field(default_factory=list, max_length=20)
+    questions: list[Question] = Field(default_factory=list, max_length=20)
+    difficulty: str = Field(default="Match the stated level", max_length=200)
+    tone: str = Field(default="Calm, direct and attentive", max_length=200)
+    follow_up_depth: int = Field(default=3, ge=0, le=8)
+    guidance: str = Field(default="", max_length=4000)
+
+    @model_validator(mode="after")
+    def unique_ids(self):
+        for items in (self.questions, self.competencies):
+            if len({item.id for item in items}) != len(items):
+                raise ValueError("Question and competency IDs must be unique within their lists.")
+        if any(len(q) > 1000 for q in self.qualifications):
+            raise ValueError("Qualifications must be under 1,000 characters.")
+        if not self.role.strip() or any(not c.name.strip() for c in self.competencies):
+            raise ValueError("Role and competency names cannot be blank.")
+        ids = {c.id for c in self.competencies}
+        for question in self.questions:
+            if (
+                len(set(question.competency_ids)) != len(question.competency_ids)
+                or not set(question.competency_ids) <= ids
+            ):
+                raise ValueError("Question mappings must refer to distinct rubric criteria.")
+        if self.rubric_version == 2 and any(
+            not all(v.strip() for v in (c.below, c.limited, c.partial, c.meets, c.exceeds))
+            for c in self.competencies
+        ):
+            raise ValueError("Every numeric criterion needs five observable rating descriptions.")
+        return self
+
+    def publish_warnings(self):
+        required = sum(q.expected_seconds for q in self.questions)
+        return (
+            ["Required questions exceed the time budget. Shorten the plan or increase its duration."]
+            if required > self.duration_seconds
+            else []
+        )
+
+
+class LiveAction(Model):
+    action: Literal["ask", "clarify", "probe", "move_on", "wait", "listen", "repeat", "finish"]
+    objective_id: str | None = None
+    required_question_id: str | None = None
+    covered_question_ids: list[str] = Field(default_factory=list)
+    wait_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+
+
+class DraftPlan(Plan):
+    competencies: list[Competency] = Field(default_factory=list, max_length=12)
+
+
+class SetupRequest(Model):
+    description: str = Field(default="", max_length=6000)
+    job_description: str = Field(default="", max_length=12000)
+    current: DraftPlan
+    revision: int = Field(default=0, ge=0)
+    refine: bool = False
+
+    @model_validator(mode="after")
+    def useful_input(self):
+        if len((self.description + self.job_description).strip()) < (3 if self.refine else 10):
+            raise ValueError("Describe the interview or attach a readable job description.")
+        return self
+
+
+class PlanProposal(Model):
+    plan: Plan
+    assumptions: list[str] = Field(default_factory=list, max_length=12)
+
+
+class PlanEdit(Model):
+    target: Literal["plan", "competencies", "questions"]
+    operation: Literal["set", "add", "remove"] = "set"
+    id: str | None = None
+    field: str | None = None
+    value: str | int | float | bool | list[str] | Competency | Question | None = None
+
+
+class PlanRefinement(Model):
+    edits: list[PlanEdit] = Field(max_length=40)
+    assumptions: list[str] = Field(default_factory=list, max_length=12)
+
+
+class SetupSuggestion(Model):
+    role: str = Field(min_length=1, max_length=120)
+    level: str = Field(min_length=1, max_length=80)
+    context: str = Field(max_length=6000)
+    duration_seconds: int = Field(ge=1, le=1800)
+    competencies: list[Competency] = Field(min_length=1, max_length=12)
+    difficulty: str = Field(max_length=200)
+    tone: str = Field(max_length=200)
+    follow_up_depth: int = Field(ge=0, le=8)
+    guidance: str = Field(max_length=4000)
+    assumptions: list[str] = Field(max_length=12)
+
+    @model_validator(mode="after")
+    def unique_competencies(self):
+        if len({c.id for c in self.competencies}) != len(self.competencies):
+            raise ValueError("Competency IDs must be unique.")
+        return self
+
+
+class Evidence(Model):
+    turn_id: str
+    quote: str = Field(min_length=1, max_length=2000)
+    supports: str = Field(min_length=1, max_length=1500)
+    kind: Literal["supporting", "conflicting"] = "supporting"
+
+
+class Assessment(Model):
+    competency_id: str
+    rating: Literal["below", "meets", "exceeds", "insufficient_evidence"]
+    coverage: Literal["untested", "partial", "covered"]
+    summary: str = Field(min_length=1, max_length=2000)
+    evidence: list[Evidence] = Field(default_factory=list, max_length=12)
+    next_question: str = Field(default="", max_length=1000)
+
+
+class Qualification(Model):
+    requirement: str
+    status: Literal["self_reported", "missing", "uncertain"]
+    turn_id: str | None = None
+    quote: str | None = None
+
+
+class Evaluation(Model):
+    summary: str = Field(min_length=1, max_length=3000)
+    strengths: list[str] = Field(default_factory=list, max_length=10)
+    gaps: list[str] = Field(default_factory=list, max_length=10)
+    assessments: list[Assessment]
+    qualifications: list[Qualification] = Field(default_factory=list)
+    needs_review: list[str] = Field(default_factory=list)
+
+
+class ConditionEvidence(Model):
+    counterexample: str | None = Field(
+        description="A concrete way the candidate quote could be true while this condition is false; null only when the quote rules that out.",
+        min_length=1,
+        max_length=2000,
+    )
+    condition: str = Field(
+        min_length=1,
+        max_length=2000,
+        description="A mandatory condition of the published description; preserve the meaning and scope.",
+    )
+    basis: Literal["direct", "equivalent", "inferred", "missing", "contradicted", "interviewer_only"]
+    evidence: list[Evidence | str] = Field(default_factory=list, max_length=12)
+
+
+class AuditCheck(Model):
+    target: Literal["criterion", "qualification"]
+    identity: str
+    description: str
+    conditions: list[ConditionEvidence] = Field(min_length=1, max_length=20)
+
+
+class EvidenceAudit(Model):
+    unsupported: list[str] = Field(default_factory=list)
+    checks: list[AuditCheck] = Field(default_factory=list, max_length=32)
+
+
+class NumericAssessment(Model):
+    competency_id: str
+    status: Literal["assessed", "insufficient_evidence"]
+    rating: int | None = Field(default=None, ge=0, le=4, strict=True)
+    summary: str = Field(min_length=1, max_length=2000)
+    evidence: list[Evidence] = Field(default_factory=list, max_length=12)
+    next_question: str = Field(default="", max_length=1000)
+
+    @model_validator(mode="after")
+    def consistent_status(self):
+        if (self.status == "assessed") != (self.rating is not None):
+            raise ValueError("Only assessed criteria have a numeric rating.")
+        return self
+
+
+class NumericEvaluation(Evaluation):
+    rubric_version: Literal[2] = 2
+    assessments: list[NumericAssessment]
+
+
+class ScoreSummary(Model):
+    complete: bool
+    coverage: float
+    earned: float
+    final_score: float | None
+    possible_min: float
+    possible_max: float
+    critical_flags: list[str]
+    unresolved: list[str]
+    weights: dict[str, float]
+
+
+class NumericReport(NumericEvaluation):
+    scoring: ScoreSummary
+
+
+class AnalysisInput(Model):
+    schema_version: Literal[1] = 1
+    attempt_id: str
+    plan_version_id: str
+    source_turn_id: str
+    revision: int
+    transcript: list[dict]
+
+
+class AnalysisResult(Model):
+    schema_version: Literal[1] = 1
+    attempt_id: str
+    plan_version_id: str
+    source_turn_id: str
+    revision: int
+    evidence: list[Evidence] = Field(default_factory=list)
+    open_questions: list[str] = Field(default_factory=list)
+    suggested_probe: str | None = None
+
+
+class Consent(Model):
+    accepted: Literal[True]
+    disclosure_version: Literal["2026-12-v1", "2026-12-v2"]
+    display_name: str | None = Field(default=None, max_length=120)
+
+    @field_validator("display_name")
+    @classmethod
+    def clean_display_name(cls, value):
+        if value is None:
+            return None
+        return " ".join(value.split()) or None
+
+    @model_validator(mode="after")
+    def name_disclosure(self):
+        if self.display_name and self.disclosure_version != "2026-12-v2":
+            raise ValueError("Display names require the updated disclosure.")
+        return self
+
+
+class Decision(Model):
+    outcome: Literal["advance", "reject", "needs_review"]
+    note: str = Field(default="", max_length=4000)

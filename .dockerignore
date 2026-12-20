@@ -1,0 +1,25 @@
+# Only files required by the two production Dockerfiles enter the build context.
+**
+!requirements.lock
+!backend/
+!backend/**
+!frontend/
+!frontend/**
+!deploy/
+!deploy/**
+
+frontend/node_modules
+frontend/.next
+frontend/AGENTS.md
+**/.git
+**/.agents
+**/.codex
+**/.aws
+**/.env*
+**/__pycache__
+**/*.py[cod]
+**/*.log
+**/*.tsbuildinfo
+**/*.pem
+**/*.key
+**/.DS_Store
