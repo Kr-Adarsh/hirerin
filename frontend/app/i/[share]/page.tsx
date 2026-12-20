@@ -68,6 +68,8 @@ export default function Candidate({
   const [reconnectStopped, setReconnectStopped] = useState(false);
   const [resumedSession, setResumedSession] = useState(false);
   const [showRecoveryHint, setShowRecoveryHint] = useState(false);
+  const [renderRecoveryHint, setRenderRecoveryHint] = useState(false);
+  const [fadingRecoveryHint, setFadingRecoveryHint] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const voice = useRef<VoiceClient | null>(null);
   const epoch = useRef(0);
@@ -111,6 +113,7 @@ export default function Candidate({
         if (event.type === "response") setState("thinking");
         if (event.type === "phrase" && typeof event.question === "string") {
           setQuestion(event.question);
+          if (event.replay === false) setShowRecoveryHint(false);
         }
         if (event.type === "ready" || event.type === "clock") {
           const parsedDeadline = Date.parse(String(event.deadline));
@@ -396,6 +399,35 @@ export default function Candidate({
     setEndConfirm(false);
   }
 
+  const recoveryHintVisible =
+    stage === "active" &&
+    (state === "reconnecting" ||
+      (resumedSession && state === "connecting") ||
+      showRecoveryHint);
+
+  useEffect(() => {
+    if (recoveryHintVisible) {
+      setRenderRecoveryHint(true);
+      setFadingRecoveryHint(false);
+      return;
+    }
+    if (!renderRecoveryHint) return;
+    if (
+      stage !== "active" ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      setRenderRecoveryHint(false);
+      setFadingRecoveryHint(false);
+      return;
+    }
+    setFadingRecoveryHint(true);
+    const timer = setTimeout(() => {
+      setRenderRecoveryHint(false);
+      setFadingRecoveryHint(false);
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [recoveryHintVisible, renderRecoveryHint, stage]);
+
   const duration = (info?.duration_seconds || 0) / 60;
   const progress =
     remaining === null || !info
@@ -479,7 +511,7 @@ export default function Candidate({
                   <h3>Your voice is transcribed, not saved</h3>
                   <p>
                     Audio streams to Gnani for speech recognition. Groq and
-                    Google Gemini process interview text. HireRin retains no raw
+                    Google Gemini process interview text. hireRin retains no raw
                     audio.
                   </p>
                 </div>
@@ -743,10 +775,17 @@ export default function Candidate({
                 />
               ))}
             </div>
-            {(state === "reconnecting" ||
-              (resumedSession && state === "connecting") ||
-              showRecoveryHint) && (
-              <p className="notice">
+            {renderRecoveryHint && (
+              <p
+                className={`notice ${styles.recoveryNotice} ${fadingRecoveryHint ? styles.recoveryNoticeFading : ""}`}
+                aria-hidden={fadingRecoveryHint || undefined}
+                onTransitionEnd={(e) => {
+                  if (fadingRecoveryHint && e.propertyName === "opacity") {
+                    setRenderRecoveryHint(false);
+                    setFadingRecoveryHint(false);
+                  }
+                }}
+              >
                 Committed answers are saved on the server; any unsaved words may
                 need continuing. If your answer was interrupted, please continue
                 from where you left off. Your original clock keeps running.

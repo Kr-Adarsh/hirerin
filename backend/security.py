@@ -45,7 +45,7 @@ async def current_recruiter(request: Request):
 async def sign_in(store, settings, response, sub, email, name):
     recruiter = await store.one(
         """INSERT INTO recruiters(id,google_sub,email,name) VALUES(%s,%s,%s,%s)
-        ON CONFLICT(google_sub) DO UPDATE SET email=excluded.email,name=excluded.name RETURNING *""",
+        ON CONFLICT(google_sub) DO UPDATE SET email=excluded.email RETURNING *""",
         (identifier(), sub, email, name),
     )
     session_id = identifier()

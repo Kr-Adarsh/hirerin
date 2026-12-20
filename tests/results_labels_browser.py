@@ -151,7 +151,12 @@ def main():
         page.goto(origin + "/dashboard?interview=labels")
         for row in rows:
             tr = page.get_by_role("row").filter(has=page.get_by_text(row["candidate_name"], exact=True))
-            expect(tr.get_by_text(row["assessment_label"], exact=True)).to_be_visible()
+            expect(
+                tr.get_by_text(
+                    "Assessment ready" if row["assessment_label"] == "Prepared" else row["assessment_label"],
+                    exact=True,
+                )
+            ).to_be_visible()
             expect(tr.get_by_text("Coverage", exact=False)).to_be_visible()
         expect(page.get_by_text("LIST_SUMMARY_MUST_NOT_APPEAR")).to_have_count(0)
         page.get_by_label("Filter by assessment").select_option("Mixed evidence")
@@ -177,7 +182,14 @@ def main():
         for identity, detail in details.items():
             page.goto(origin + f"/attempts/{identity}")
             weighted = page.get_by_role("region", name="Weighted assessment")
-            expect(weighted.get_by_text(detail["assessment_label"], exact=True)).to_be_visible()
+            expect(
+                weighted.get_by_text(
+                    "Assessment ready"
+                    if detail["assessment_label"] == "Prepared"
+                    else detail["assessment_label"],
+                    exact=True,
+                )
+            ).to_be_visible()
             if detail["report"]["scoring"]["critical_flags"]:
                 expect(weighted).to_contain_text("Critical requirements need human review")
             assert "x-internal-criterion-" not in page.locator("body").inner_text()

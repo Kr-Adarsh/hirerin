@@ -19,6 +19,8 @@ export const assessmentLabels = [
   "Needs review",
   "Incomplete",
 ] as const;
+export const assessmentLabelText = (label: string) =>
+  label === "Prepared" ? "Assessment ready" : label;
 const assessmentTone = (label: string) => {
   if (label === "Strong" || label === "Prepared")
     return styles.assessmentPositive;
@@ -127,7 +129,7 @@ export function ResultsTable({
               </td>
               <td className={styles.statusCell}>
                 <span className={`${styles.status} ${badgeClass}`}>
-                  {primaryLabel ||
+                  {(primaryLabel ? assessmentLabelText(primaryLabel) : "") ||
                     (row.scoring
                       ? row.scoring.complete
                         ? `${row.scoring.final_score?.toFixed(1)} / 100`

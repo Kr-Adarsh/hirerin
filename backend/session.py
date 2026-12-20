@@ -719,6 +719,7 @@ class VoiceSession:
                         await self.send(
                             {
                                 "type": "phrase",
+                                "replay": bool(replay),
                                 "phase": "welcome" if self.welcoming else "interview",
                                 "generation": generation,
                                 "turn_id": question["id"],

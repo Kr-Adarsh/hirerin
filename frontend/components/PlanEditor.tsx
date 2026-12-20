@@ -39,6 +39,42 @@ const validWeight = (w: number) => Number.isFinite(w) && w > 0 && w <= 100;
 const validQuestionSec = (s: number) =>
   Number.isFinite(s) && s >= 10 && s <= 1800;
 
+function normalizePlan(plan: Plan) {
+  return {
+    rubric_version: plan.rubric_version === 2 ? 2 : 1,
+    role: plan.role,
+    level: plan.level,
+    context: plan.context,
+    duration_seconds: plan.duration_seconds,
+    language: plan.language,
+    competencies: plan.competencies.map((c) => ({
+      id: c.id,
+      name: c.name,
+      expectation: c.expectation,
+      below: c.below,
+      limited: c.limited ?? "",
+      partial: c.partial ?? "",
+      meets: c.meets,
+      exceeds: c.exceeds,
+      weight: c.weight,
+      critical: Boolean(c.critical),
+      rationale: c.rationale ?? "",
+    })),
+    qualifications: plan.qualifications,
+    questions: plan.questions.map((q) => ({
+      id: q.id,
+      text: q.text,
+      verbatim: q.verbatim,
+      expected_seconds: q.expected_seconds,
+      competency_ids: q.competency_ids ?? [],
+    })),
+    difficulty: plan.difficulty,
+    tone: plan.tone,
+    follow_up_depth: plan.follow_up_depth,
+    guidance: plan.guidance,
+  };
+}
+
 function createCompetency(isV2: boolean): Competency {
   return {
     id: crypto.randomUUID(),
@@ -145,7 +181,9 @@ export function PlanEditor({
         unknownMappings(q).length === 0,
     );
 
-  const isDirty = JSON.stringify(plan) !== JSON.stringify(initial);
+  const isDirty =
+    JSON.stringify(normalizePlan(plan)) !==
+    JSON.stringify(normalizePlan(initial));
 
   useEffect(() => {
     onDirtyChange(isDirty);
@@ -345,23 +383,13 @@ export function PlanEditor({
               {plan.level.trim() || "Level unset"}
             </span>
             <span className="badge">
-              {isV2
-                ? "v2 rubric · 5 levels (0–4)"
-                : "Legacy rubric · 3 anchors"}
-            </span>
-            <span className="badge">
               {validDuration
-                ? `${Number((plan.duration_seconds / 60).toFixed(2))} min cap (${plan.duration_seconds}s)`
+                ? `${Number((plan.duration_seconds / 60).toFixed(2))} min cap`
                 : "Time cap —"}
             </span>
             <span className="badge">
               {plan.questions.length} required{" "}
-              {plan.questions.length === 1 ? "item" : "items"}
-            </span>
-            <span className="badge">
-              {allQuestionSecsValid
-                ? `${totalRequiredSeconds}s required`
-                : "Required time —"}
+              {plan.questions.length === 1 ? "question" : "questions"}
             </span>
           </div>
           <span className={feasibilityBadge.className}>

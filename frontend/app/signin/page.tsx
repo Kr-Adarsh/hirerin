@@ -13,6 +13,9 @@ export default function SignIn() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => {
+    api("/auth/me")
+      .then(() => location.replace("/dashboard"))
+      .catch(() => {});
     api<typeof health>("/health")
       .then(setHealth)
       .catch((e) => setError(e.message));
@@ -89,7 +92,7 @@ export default function SignIn() {
             explore the evidence. It contains synthetic data.
           </p>
         </section>
-        <aside className={`panel ${styles.authAside}`} aria-label="Why HireRin">
+        <aside className={`panel ${styles.authAside}`} aria-label="Why hireRin">
           <h2>Every judgement links back to the candidate’s own words.</h2>
           <blockquote>
             “Right, that check alone isn’t enough.{" "}

@@ -10,7 +10,7 @@ export default function Privacy() {
       <main id="main" className={`wrap ${styles.privacy}`}>
         <h1 className="d2">Privacy and retention</h1>
         <p className={styles.lead}>
-          What HireRin captures, who can see it and when it is deleted. Written
+          What hireRin captures, who can see it and when it is deleted. Written
           for candidates first.
         </p>
         <div className={styles.privacySections}>

@@ -383,7 +383,7 @@ function Workspace() {
               <option value="">All assessments</option>
               {assessmentLabels.map((label) => (
                 <option value={label} key={label}>
-                  {label}
+                  {label === "Prepared" ? "Assessment ready" : label}
                 </option>
               ))}
             </select>

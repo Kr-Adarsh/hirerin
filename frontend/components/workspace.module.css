@@ -129,6 +129,92 @@
   font-size: 13px;
   padding: 10px;
 }
+.account .menu {
+  left: 0;
+  right: auto;
+  min-width: 248px;
+}
+.profileForm {
+  display: grid;
+  gap: 10px;
+  padding: 10px;
+}
+.profileField {
+  display: grid;
+  gap: 4px;
+}
+.profileField label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.profileField input {
+  width: 100%;
+  box-sizing: border-box;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13.5px;
+  margin: 0;
+}
+.profileField input:disabled {
+  background: var(--sunken);
+  color: var(--ink-3);
+  border-color: var(--line);
+  cursor: not-allowed;
+  opacity: 1;
+}
+.menu .profileError {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--coral-tint);
+  color: var(--coral);
+  font-size: 12.5px;
+}
+.profileActions {
+  display: flex;
+  gap: 8px;
+  padding-top: 2px;
+}
+.menu .profileSave,
+.menu .profileCancel {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  font: 600 13px var(--font-ui);
+  text-align: center;
+  cursor: pointer;
+}
+.menu .profileSave {
+  background: var(--pine);
+  color: #fff;
+  border: 1px solid var(--pine);
+}
+.menu .profileSave:hover:not(:disabled) {
+  background: var(--pine-hover);
+}
+.menu .profileCancel {
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line-strong);
+}
+.menu .profileCancel:hover:not(:disabled) {
+  background: var(--sunken);
+}
+.menu .profileSave:disabled,
+.menu .profileCancel:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
 .main {
   margin-left: 248px;
   max-width: 1600px;
@@ -555,6 +641,7 @@
     grid-column: 1/-1;
     grid-row: 2;
     flex-direction: row;
+    flex-wrap: wrap;
     gap: 8px;
   }
   .tabs a {
@@ -570,6 +657,8 @@
   .account .menu {
     bottom: auto;
     top: 100%;
+    left: auto;
+    right: 0;
   }
   .main {
     margin-left: 0;

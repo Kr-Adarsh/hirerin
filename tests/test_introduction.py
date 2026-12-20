@@ -378,10 +378,10 @@ def test_unscored_introduction_evidence_predicate():
     assert any("self-reported qualification" in err for err in errors)
 
 
-def test_short_versus_long_optional_introduction_policy(client):
+def test_optional_brief_introduction_is_offered_before_questions(client):
     base = example_plan()
-    assert "brief introduction" not in welcome_text(base)
-    assert "brief introduction" not in welcome_text(base.model_copy(update={"duration_seconds": 599}))
+    assert "brief introduction" in welcome_text(base)
+    assert "brief introduction" in welcome_text(base.model_copy(update={"duration_seconds": 599}))
     tight_long = base.model_copy(
         update={
             "duration_seconds": 600,
@@ -390,7 +390,7 @@ def test_short_versus_long_optional_introduction_policy(client):
             ],
         }
     )
-    assert "brief introduction" not in welcome_text(tight_long)
+    assert "brief introduction" in welcome_text(tight_long)
     eligible_long = base.model_copy(
         update={
             "duration_seconds": 600,
@@ -399,10 +399,10 @@ def test_short_versus_long_optional_introduction_policy(client):
             ],
         }
     )
-    assert "You may give a brief introduction, or skip it." in welcome_text(eligible_long)
+    assert "You can skip ahead" in welcome_text(eligible_long)
 
     login(client)
-    for duration, expected_seconds, expect_optional in [(600, 120, True), (600, 541, False)]:
+    for duration, expected_seconds, expect_optional in [(600, 120, True), (600, 541, True)]:
         plan = client.get("/api/seed").json()
         plan["duration_seconds"] = duration
         plan["questions"][0]["expected_seconds"] = expected_seconds
@@ -417,7 +417,7 @@ def test_short_versus_long_optional_introduction_policy(client):
         with socket(client, share) as ws:
             events = heard(ws, begin=False)
             text = " ".join(e["text"] for e in events if e["type"] == "phrase")
-            assert ("You may give a brief introduction, or skip it." in text) is expect_optional
+            assert ("brief introduction" in text) is expect_optional
             ws.send_json({"type": "end"})
             while ws.receive_json()["type"] != "completed":
                 pass

@@ -51,13 +51,7 @@ WELCOME_PREFIX = "Hi, I'm Rin."
 
 
 def welcome_text(plan):
-    optional = (
-        " You may give a brief introduction, or skip it."
-        if plan.duration_seconds >= 600
-        and plan.duration_seconds - sum(q.expected_seconds for q in plan.questions) >= 60
-        else ""
-    )
-    return f"{WELCOME_PREFIX} Take a moment to settle in.{optional} When you're ready, say so or select Begin questions."
+    return f"{WELCOME_PREFIX} Before we begin, please give a brief introduction. You can skip ahead by saying you're ready or selecting Begin questions."
 
 
 LIVE_POLICY = """You conduct a first-round technical interview in English. Ask ONE brief question at a time.

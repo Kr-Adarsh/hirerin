@@ -33,6 +33,10 @@ log = logging.getLogger(__name__)
 CONSENT_VERSION = "2026-12-v2"
 
 
+class ProfileUpdate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+
+
 class Publish(BaseModel):
     acknowledge_time_warning: bool = False
     revision: int = Field(default=0, ge=0)
@@ -234,6 +238,16 @@ def create_app(settings=None, model_factory=Models, speech_factory=SpeechOutput,
     @app.get("/api/auth/me")
     async def me(recruiter=Depends(current_recruiter)):
         return recruiter
+
+    @app.patch("/api/auth/me", dependencies=[Depends(csrf_check)])
+    async def update_profile(request: Request, profile: ProfileUpdate, recruiter=Depends(current_recruiter)):
+        name = profile.name.strip()
+        if not name:
+            raise HTTPException(422, "Enter your name.")
+        return await request.app.state.store.one(
+            "UPDATE recruiters SET name=%s WHERE id=%s RETURNING id,name,email",
+            (name, recruiter["id"]),
+        )
 
     @app.post("/api/auth/logout", dependencies=[Depends(csrf_check)])
     async def logout(request: Request, recruiter=Depends(current_recruiter)):
@@ -463,6 +477,28 @@ def create_app(settings=None, model_factory=Models, speech_factory=SpeechOutput,
                     (Jsonb(plan.model_dump()), interview_id),
                 )
             ).fetchone()
+
+    @app.delete("/api/interviews/{interview_id}", dependencies=[Depends(csrf_check)])
+    async def delete_interview(request: Request, interview_id: str, recruiter=Depends(current_recruiter)):
+        async with request.app.state.store.pool.connection() as conn, conn.transaction():
+            row = await (
+                await conn.execute(
+                    "SELECT id FROM interviews WHERE id=%s AND recruiter_id=%s FOR UPDATE",
+                    (interview_id, recruiter["id"]),
+                )
+            ).fetchone()
+            if not row:
+                raise HTTPException(404, "Interview not found.")
+            used = await (
+                await conn.execute("SELECT id FROM attempts WHERE interview_id=%s LIMIT 1", (interview_id,))
+            ).fetchone()
+            if used:
+                raise HTTPException(
+                    409,
+                    "This interview has candidate records. Close its link instead; existing interviews and reports must be preserved.",
+                )
+            await conn.execute("DELETE FROM interviews WHERE id=%s", (interview_id,))
+        return {"deleted": True}
 
     @app.post("/api/interviews/{interview_id}/duplicate", dependencies=[Depends(csrf_check)])
     async def duplicate_interview(request: Request, interview_id: str, recruiter=Depends(current_recruiter)):

@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { api, timeLabel } from "@/lib/api";
+import { assessmentLabelText } from "@/components/WorkspaceTables";
 import type { Attempt } from "@/lib/types";
 import styles from "./assessment.module.css";
 
@@ -49,6 +50,9 @@ export function AssessmentView({
   ].includes(attempt.status);
   const assessmentLabel =
     report && !statusPreservesText ? attempt.assessment_label : undefined;
+  const assessmentDisplay = assessmentLabel
+    ? assessmentLabelText(assessmentLabel)
+    : undefined;
   const assessmentBadgeClass =
     assessmentLabel === "Strong" || assessmentLabel === "Prepared"
       ? "badge positive"
@@ -129,12 +133,12 @@ export function AssessmentView({
                 ? `Session: ${attempt.status.replaceAll("_", " ")}`
                 : attempt.status.replaceAll("_", " ")}
             </span>
-            {assessmentLabel && (
+            {assessmentDisplay && (
               <span
                 className={assessmentBadgeClass}
-                aria-label={`Assessment: ${assessmentLabel}`}
+                aria-label={`Assessment: ${assessmentDisplay}`}
               >
-                {assessmentLabel}
+                {assessmentDisplay}
               </span>
             )}
             {sample && (
@@ -217,13 +221,13 @@ export function AssessmentView({
             <>
               {score && (
                 <section className="panel" aria-label="Weighted assessment">
-                  {assessmentLabel && (
+                  {assessmentDisplay && (
                     <div className="inline">
                       <span
                         className={assessmentBadgeClass}
-                        aria-label={`Assessment: ${assessmentLabel}`}
+                        aria-label={`Assessment: ${assessmentDisplay}`}
                       >
-                        {assessmentLabel}
+                        {assessmentDisplay}
                       </span>
                     </div>
                   )}
@@ -248,10 +252,14 @@ export function AssessmentView({
                   <details>
                     <summary>Score details</summary>
                     <p>
-                      Possible interval {points(score.possible_min)}–
-                      {points(score.possible_max)} / 100. Meets expectations on
-                      every criterion gives 75 / 100; no automatic hiring
-                      cutoff.
+                      {score.possible_min !== score.possible_max && (
+                        <>
+                          Possible interval {points(score.possible_min)}–
+                          {points(score.possible_max)} / 100.{" "}
+                        </>
+                      )}
+                      Meets expectations on every criterion gives 75 / 100; no
+                      automatic hiring cutoff.
                     </p>
                     {score.unresolved.map((id) => (
                       <p key={id}>
@@ -265,13 +273,13 @@ export function AssessmentView({
                 </section>
               )}
               <section className={`panel summary-panel ${styles.summary}`}>
-                {!score && assessmentLabel && (
+                {!score && assessmentDisplay && (
                   <div className="inline">
                     <span
                       className={assessmentBadgeClass}
-                      aria-label={`Assessment: ${assessmentLabel}`}
+                      aria-label={`Assessment: ${assessmentDisplay}`}
                     >
-                      {assessmentLabel}
+                      {assessmentDisplay}
                     </span>
                   </div>
                 )}

@@ -96,6 +96,43 @@ export default function InterviewPage({
             </div>
             <div className="actions">
               <button
+                type="button"
+                className="button secondary"
+                aria-label="Delete interview"
+                title="Delete interview"
+                style={{ color: "var(--danger, #b42318)" }}
+                disabled={busy}
+                onClick={async () => {
+                  if (
+                    !window.confirm(
+                      "Delete this interview template? This cannot be undone.",
+                    )
+                  )
+                    return;
+                  setBusy(true);
+                  setError("");
+                  try {
+                    await api(`/interviews/${id}`, "DELETE");
+                    location.assign("/dashboard?view=interviews");
+                  } catch (e) {
+                    setError((e as Error).message);
+                    setBusy(false);
+                  }
+                }}
+              >
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  aria-hidden="true"
+                >
+                  <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7" />
+                </svg>
+              </button>
+              <button
                 className="button secondary"
                 onClick={async () => {
                   const copy = await api<Interview>(
@@ -245,8 +282,8 @@ export default function InterviewPage({
                 </p>
                 <p>
                   {Number.isFinite(requiredSeconds) ? requiredSeconds : "—"}{" "}
-                  seconds estimated for {shown?.questions.length || 0} required
-                  items.
+                  seconds estimated for {shown?.questions.length || 0} required{" "}
+                  {shown?.questions.length === 1 ? "question" : "questions"}.
                 </p>
                 <small>
                   The remaining time is shared between adaptive follow-ups and

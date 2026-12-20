@@ -3,8 +3,8 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: {
-    default: "HireRin — Make the first conversation count",
-    template: "%s · HireRin",
+    default: "hireRin — Make the first conversation count",
+    template: "%s · hireRin",
   },
   description:
     "Thoughtful voice interviews. Clear criteria. Evidence you can review.",

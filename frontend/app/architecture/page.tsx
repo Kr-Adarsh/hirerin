@@ -45,7 +45,7 @@ export default function Architecture() {
             A small deployment: Next.js, one asynchronous FastAPI process,
             PostgreSQL and external speech and model providers. Selected voice
             primitives are adapted from Gyaanu; interview progression is built
-            for HireRin.
+            for hireRin.
           </p>
           <ComponentDiagram />
         </section>

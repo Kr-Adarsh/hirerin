@@ -345,6 +345,14 @@
   font-size: 12px;
   color: var(--ink-3);
 }
+.recoveryNotice {
+  opacity: 1;
+  transition: opacity 0.45s ease;
+}
+.recoveryNoticeFading {
+  opacity: 0;
+  pointer-events: none;
+}
 .elapsed > div {
   height: 4px;
   background: var(--line);
@@ -396,7 +404,8 @@
   }
   .status,
   .wave,
-  .meter span {
+  .meter span,
+  .recoveryNotice {
     transition: none;
   }
 }

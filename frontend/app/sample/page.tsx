@@ -134,7 +134,7 @@ export default function Sample() {
       <Nav />
       <main id="main" className="wrap workspace">
         <Link href="/" className="back">
-          ← Back to HireRin
+          ← Back to hireRin
         </Link>
         <AssessmentView attempt={sample} sample />
       </main>

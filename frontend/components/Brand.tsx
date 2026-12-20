@@ -3,7 +3,7 @@ import styles from "./public.module.css";
 
 export function Brand({
   href = "/",
-  label = "HireRin home",
+  label = "hireRin home",
 }: {
   href?: string;
   label?: string;
@@ -19,7 +19,7 @@ export function Brand({
           strokeLinecap="round"
         />
       </svg>
-      <span>hirerin</span>
+      <span>hireRin</span>
     </Link>
   );
 }
