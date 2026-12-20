@@ -525,6 +525,14 @@ export function AssessmentView({
                             : "Generated text; not confirmed as heard."}
                         </small>
                       )}
+                    {t.metadata?.voice_answer_id &&
+                    t.metadata?.continuation_incomplete === true ? (
+                      <p className="notice">
+                        Speech recovery was incomplete. Recognized words are
+                        preserved; missing speech must not be treated as
+                        candidate behaviour.
+                      </p>
+                    ) : null}
                     {t.metadata?.uncertain === true && (
                       <p className="notice">
                         Transcription uncertain · excluded from scoring until

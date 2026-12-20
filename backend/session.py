@@ -132,7 +132,9 @@ class VoiceSession:
         await self.send({"type": "state", "state": "listening"})
 
     async def input_state(self, state, arm=True):
-        if arm and not (state == "collecting" and getattr(self.input, "waiting_reason", None) == "acoustic"):
+        if arm and not (
+            state == "collecting" and getattr(self.input, "waiting_reason", None) in {"acoustic", "transport"}
+        ):
             self.quiet_since = time.monotonic() if state == "collecting" else None
             if state == "collecting":
                 self.quiet_stage = 0
@@ -259,15 +261,44 @@ class VoiceSession:
                 )
             await self.metric("cancellation_count", 1)
 
+    async def checkpoint_answer(self, text, metadata):
+        if self.welcoming:
+            metadata = {**metadata, "conversation_kind": "introduction"}
+        attempt = await self.store.attempt(self.attempt_id)
+        if not attempt or attempt["status"] != "active":
+            return
+        await self.store.save_voice_answer(
+            self.attempt_id,
+            self.owner,
+            text,
+            int((now() - attempt["started_at"]).total_seconds() * 1000),
+            metadata,
+        )
+        await self.metric("voice_checkpoint", 1)
+
+    async def speech_notice(self, code):
+        # Notice only: never interrupt the candidate, replay a question or invoke the model.
+        self.quiet_blocked = True
+        await self.metric("speech_unavailable_notice", 1)
+        await self.send(
+            {
+                "type": "speech_notice",
+                "code": code,
+                "message": "Some speech could not be recovered. Your saved words are safe. Please continue from the affected part; Rin will keep listening.",
+            }
+        )
+
     async def answer(self, text, metadata, request_id=None):
-        if not text.strip():
+        if not text.strip() and not (
+            metadata.get("voice_answer_id") and metadata.get("continuation_incomplete")
+        ):
             return
         if len(text) > self.settings.max_answer_chars:
             raise ProviderError("answer_too_long", "Please split this answer into shorter parts.")
         if self.welcoming:
             metadata = {**metadata, "conversation_kind": "introduction"}
         request_id = request_id or metadata.get("input_request_id")
-        if request_id:
+        if request_id and not metadata.get("voice_answer_id"):
             existing = await self.store.one(
                 """SELECT id,text,metadata FROM turns WHERE attempt_id=%s AND
                 (request_id=%s OR metadata->'input_fingerprints' ? %s)""",
@@ -289,27 +320,46 @@ class VoiceSession:
         if not attempt or attempt["status"] != "active":
             return
         elapsed = int((now() - attempt["started_at"]).total_seconds() * 1000)
-        turn, created = await self.store.commit_answer(
-            self.attempt_id,
-            self.owner,
-            request_id or identifier(),
-            text.strip(),
-            elapsed,
-            metadata,
-            preserve_partial=self.ending and bool(metadata.get("continuation_incomplete")),
-            pending=not self.ending
-            and not self.closed
-            and not metadata.get("continuation_incomplete", False),
-        )
+        if metadata.get("voice_answer_id"):
+            turn, created = await self.store.save_voice_answer(
+                self.attempt_id,
+                self.owner,
+                text.strip(),
+                elapsed,
+                metadata,
+                final=True,
+                ending=self.ending,
+            )
+        else:
+            turn, created = await self.store.commit_answer(
+                self.attempt_id,
+                self.owner,
+                request_id or identifier(),
+                text.strip(),
+                elapsed,
+                metadata,
+                preserve_partial=self.ending and bool(metadata.get("continuation_incomplete")),
+                pending=not self.ending
+                and not self.closed
+                and not metadata.get("continuation_incomplete", False),
+            )
         await self.send(
-            {"type": "answer_saved", "turn_id": turn["id"], "request_id": request_id or turn["request_id"]}
+            {
+                "type": "answer_saved",
+                "turn_id": turn["id"],
+                "request_id": request_id or turn["request_id"],
+                "continuation_incomplete": bool(metadata.get("continuation_incomplete")),
+            }
         )
         if created:
             self.last_answer_mono = time.monotonic()
         if not created:
             return
-        if not self.ending and not self.silence_advancing and not metadata.get("continuation_incomplete"):
-            await self.launch_response()
+        if not self.ending and not self.silence_advancing:
+            if not metadata.get("continuation_incomplete"):
+                await self.launch_response()
+            elif metadata.get("voice_answer_id") and not getattr(self.input, "busy", False):
+                await self.launch_response(control="speech_gap")
 
     async def mark_addressed(self, attempt, question_id, turn):
         if not question_id:
@@ -469,6 +519,9 @@ class VoiceSession:
                     if required
                     else None
                 )
+            elif control == "speech_gap":
+                fixed = "Some audio was lost. Your recognized words are saved. Please repeat just the missing part, then continue."
+                fixed_action = LiveAction(action="wait", objective_id=objective)
             elif control == "checkin":
                 fixed = "Would you like a little more time, or shall we move on?"
                 fixed_action = LiveAction(action="wait", objective_id=objective)
@@ -619,7 +672,7 @@ class VoiceSession:
                         if kind == "action":
                             action = value
                             self.current_action = action
-                            if last_candidate and not replay and control != "checkin":
+                            if last_candidate and not replay and control not in {"checkin", "speech_gap"}:
                                 kind = {
                                     "wait": "thinking",
                                     "repeat": "repeat",
@@ -665,7 +718,8 @@ class VoiceSession:
                             if (
                                 action.covered_question_ids
                                 and not self.welcoming
-                                and action.action not in {
+                                and action.action
+                                not in {
                                     "wait",
                                     "repeat",
                                     "clarify",
@@ -1019,6 +1073,10 @@ class VoiceSession:
                 self.metric,
                 stt_slots=self.ws.app.state.stt_slots,
                 on_state=self.input_state,
+                on_checkpoint=self.checkpoint_answer,
+                on_notice=self.speech_notice,
+                recovery=getattr(self.ws.app.state, "speech_recovery", None),
+                context={"attempt_id": attempt_id},
             )
             await asyncio.to_thread(self.input.vad.probability, bytes(1024))
             attempt = await self.store.start(attempt_id, self.owner)
@@ -1035,7 +1093,22 @@ class VoiceSession:
             self.listening_target = technical["id"] if technical else None
             turns = [t for t in turns if not t["metadata"].get("superseded_by_continuation")]
             previous = turns[-1] if turns else None
-            resume_held = bool(
+            resume_recognition = bool(
+                previous
+                and previous["speaker"] == "candidate"
+                and previous["metadata"].get("voice_answer_id")
+                and (
+                    previous["metadata"].get("completion_state") == "recognizing"
+                    or previous["metadata"].get("continuation_incomplete")
+                )
+                and hasattr(self.input, "restore")
+            )
+            if resume_recognition:
+                self.input.restore(previous)
+                if hasattr(self.input, "begin_restatement"):
+                    await self.input.begin_restatement()
+                await self.speech_notice("speech_connection_lost")
+            resume_held = resume_recognition or bool(
                 previous
                 and previous["speaker"] == "candidate"
                 and previous["metadata"].get("completion_state") == "held"
@@ -1081,7 +1154,7 @@ class VoiceSession:
                 self.current_action = LiveAction(
                     action="listen", wait_seconds=previous["metadata"].get("wait_seconds")
                 )
-                self.quiet_since = time.monotonic()
+                self.quiet_since = None if resume_recognition else time.monotonic()
                 self.quiet_limit = self.current_action.wait_seconds or self.settings.thinking_seconds
                 self.input.holding = self.input.waiting = True
                 self.input.waiting_reason = "semantic"
@@ -1103,6 +1176,7 @@ class VoiceSession:
                     if self.welcoming and turns
                     else "",
                     "recovered": bool(turns),
+                    "speech_gap": resume_recognition,
                 }
             )
             if not resume_wait and not resume_held and not resume_listening:

@@ -38,6 +38,16 @@ class Settings:
     active_interviews: int = field(default_factory=lambda: int(os.getenv("ACTIVE_INTERVIEWS", "5")))
     stt_streams: int = field(default_factory=lambda: int(os.getenv("STT_STREAMS", "5")))
     tts_streams: int = field(default_factory=lambda: int(os.getenv("TTS_STREAMS", "5")))
+    stt_segment_seconds: float = field(default_factory=lambda: float(os.getenv("STT_SEGMENT_SECONDS", "20")))
+    stt_rotation_seconds: float = field(
+        default_factory=lambda: float(os.getenv("STT_ROTATION_SECONDS", "50"))
+    )
+    stt_buffer_seconds: float = field(default_factory=lambda: float(os.getenv("STT_BUFFER_SECONDS", "60")))
+    stt_recovery_enabled: bool = field(
+        default_factory=lambda: os.getenv("STT_RECOVERY_ENABLED", "true").lower() == "true"
+    )
+    stt_recovery_inflight: int = field(default_factory=lambda: int(os.getenv("STT_RECOVERY_INFLIGHT", "1")))
+    stt_recovery_attempts: int = 4  # failed windows per logical answer, not unbounded retries
     starts_recruiter: int = field(default_factory=lambda: int(os.getenv("STARTS_PER_RECRUITER_DAY", "20")))
     starts_ip: int = field(default_factory=lambda: int(os.getenv("STARTS_PER_IP_HOUR", "20")))
     analyst_enabled: bool = field(
@@ -113,6 +123,15 @@ class Settings:
             raise RuntimeError("HTTPS requires secure cookies.")
         if min(self.provider_inflight, self.active_interviews, self.stt_streams, self.tts_streams) < 1:
             raise RuntimeError("Capacity limits must be positive.")
+        if not 5 <= self.stt_segment_seconds <= 30 or not 20 <= self.stt_buffer_seconds <= 90:
+            raise RuntimeError("STT segment/buffer durations are out of range.")
+        if (
+            self.stt_rotation_seconds
+            and not self.stt_segment_seconds <= self.stt_rotation_seconds <= self.stt_buffer_seconds
+        ):
+            raise RuntimeError("STT rotation must be zero or between the segment duration and buffer bound.")
+        if not 1 <= self.stt_recovery_inflight <= 2:
+            raise RuntimeError("STT recovery concurrency must be 1 or 2.")
         if not 0 < self.smart_turn_threshold < 1 or not 0 < self.smart_turn_timeout <= 2:
             raise RuntimeError("Smart Turn threshold and inference timeout are out of range.")
         if not 0.2 <= self.turn_silence_seconds <= self.vad_silence_seconds <= 3:

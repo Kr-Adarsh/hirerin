@@ -194,7 +194,7 @@ def test_genuine_unfinished_thought_remains_silent_then_merges_correction_once(
         assert candidates[0]["metadata"]["completion_state"] == "complete" and not candidates[0][
             "metadata"
         ].get("unfinished")
-        assert len(candidates[0]["metadata"]["input_fingerprints"]) == 2
+        assert len(candidates[0]["metadata"]["voice_aliases"]) == 2
         assert len(harness.calls) == 2 and len(harness.tts) == initial_tts + 1
 
 
@@ -310,7 +310,9 @@ def test_recognition_failure_does_not_become_candidate_silence(client, monkeypat
         candidates = query(
             client, "SELECT * FROM turns WHERE attempt_id=%s AND speaker='candidate'", (attempt["id"],)
         )
-        assert not harness.calls and len(candidates) == bool(partial)
+        assert not harness.calls and len(candidates) == 1  # checkpoint records the incident, even without text
+        if not partial:
+            assert candidates[0]["text"] == "" and candidates[0]["metadata"]["continuation_incomplete"]
         if partial:
             assert candidates[0]["text"] == partial and candidates[0]["metadata"]["uncertain"]
             assert candidates[0]["metadata"]["continuation_incomplete"]
