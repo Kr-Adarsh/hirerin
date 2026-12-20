@@ -282,3 +282,55 @@ def test_interrupted_closing_followed_by_spoken_repeat_never_reopens_questions(c
             pass
     assert len(calls) == 1
     assert client.get(f"/api/attempts/{attempt['id']}").json()["finish_reason"] == "interviewer_complete"
+
+
+async def test_early_stt_close_rolls_over_without_crashing_feed():
+    from backend.config import Settings
+    from backend.providers import ProviderError
+    from backend.voice import SpeechInput
+
+    class ClosedCapture:
+        def __init__(self):
+            self.ended = False
+
+        def feed(self, frame):
+            raise ProviderError("stt_closed_early")
+
+        def partial(self):
+            return "partial answer before drop", {
+                "source": "gnani",
+                "boundary": "isolated_capture",
+                "uncertain": True,
+            }
+
+        async def finish(self):
+            raise ProviderError("stt_closed_early")
+
+        async def close(self):
+            self.ended = True
+
+    class DummyVAD:
+        def probability(self, frame):
+            return 0.9
+
+    errors, states = [], []
+
+    async def noop(*_args, **_kwargs):
+        pass
+
+    async def on_error(exc):
+        errors.append(exc.code)
+
+    async def on_state(name):
+        states.append(name)
+
+    speech = SpeechInput(Settings(), noop, noop, on_error, noop, vad=DummyVAD(), on_state=on_state)
+    closed = ClosedCapture()
+    speech.capture = closed
+    speech.in_speech = True
+    speech.voiced = 0.2
+    await speech.feed(b"\x00\x00" * 512)
+    assert speech.capture is None
+    assert len(speech.preroll) == 1
+    assert speech.transport_pending and speech.waiting_reason is None and not speech.holding
+    await speech.close()

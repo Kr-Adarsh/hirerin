@@ -222,7 +222,7 @@ class Store:
                         await conn.execute(
                             """SELECT id FROM turns WHERE attempt_id=%s AND sequence>%s
                         AND speaker='interviewer' AND
-                        ((heard_text!='' AND metadata->>'action' NOT IN ('wait','listen')) OR metadata->>'action'='finish') LIMIT 1""",
+                        (((heard_text!='' OR COALESCE((metadata->>'playback_ms')::float,0)>=160) AND metadata->>'action' NOT IN ('wait','listen')) OR metadata->>'action'='finish') LIMIT 1""",
                             (attempt_id, candidate["sequence"]),
                         )
                     ).fetchone()
@@ -255,7 +255,7 @@ class Store:
                 # An unheard response belongs to the earlier input revision and cannot be replayed.
                 await conn.execute(
                     """UPDATE turns SET metadata=metadata||'{"superseded_by_continuation":true}'
-                    WHERE attempt_id=%s AND sequence>%s AND speaker='interviewer' AND heard_text=''""",
+                    WHERE attempt_id=%s AND sequence>%s AND speaker='interviewer' AND heard_text='' AND COALESCE((metadata->>'playback_ms')::float,0)<160""",
                     (attempt_id, continuation["sequence"]),
                 )
             else:
@@ -272,6 +272,132 @@ class Store:
                 (turn["id"], attempt_id),
             )
             return turn, True
+
+    async def save_voice_answer(
+        self, attempt_id, owner, text, elapsed_ms, metadata, *, final=False, ending=False
+    ):
+        """Progress is revisioned, owner-fenced, and never starts interviewer work."""
+        answer_id = metadata["voice_answer_id"]
+        request_id = "voice:" + answer_id
+        async with self.pool.connection() as conn, conn.transaction():
+            attempt = await (
+                await conn.execute("SELECT * FROM attempts WHERE id=%s FOR UPDATE", (attempt_id,))
+            ).fetchone()
+            if (
+                not attempt
+                or attempt["owner_id"] != owner
+                or attempt["lease_until"] <= now()
+                or attempt["status"] != "active"
+            ):
+                raise Conflict("The active interview connection has expired.")
+            existing = await (
+                await conn.execute(
+                    "SELECT * FROM turns WHERE attempt_id=%s AND (request_id=%s OR metadata->'voice_aliases' ? %s)",
+                    (attempt_id, request_id, answer_id),
+                )
+            ).fetchone()
+            if existing and (
+                existing["metadata"].get("voice_answer_id") != answer_id
+                or metadata["voice_revision"] <= existing["metadata"].get("voice_revision", -1)
+            ):
+                return existing, False
+            # Never persist empty provisional checkpoints as phantom candidate turns.
+            if not existing and not text.strip():
+                return None, False
+            if existing and not text.strip() and existing["text"].strip():
+                text = existing["text"]
+            prefix, prefix_segments = "", []
+            row_id, row_request = answer_id, request_id
+            aliases = [answer_id]
+            if existing:
+                row_id, row_request = existing["id"], existing["request_id"]
+                aliases = existing["metadata"].get("voice_aliases", [answer_id])
+                prefix = existing["metadata"].get("voice_prefix", "")
+                prefix_segments = existing["metadata"].get("voice_prefix_segments", [])
+                if existing["metadata"].get("answer_to_turn_id"):
+                    metadata = {**metadata, "answer_to_turn_id": existing["metadata"]["answer_to_turn_id"]}
+                if existing["metadata"].get("conversation_kind") == "introduction":
+                    metadata = {**metadata, "conversation_kind": "introduction"}
+            else:
+                prior = await (
+                    await conn.execute(
+                        "SELECT * FROM turns WHERE attempt_id=%s AND speaker='candidate' ORDER BY sequence DESC LIMIT 1",
+                        (attempt_id,),
+                    )
+                ).fetchone()
+                prior_kind = prior["metadata"].get("conversation_kind") if prior else None
+                new_kind = metadata.get("conversation_kind")
+                prior_target = prior["metadata"].get("answer_to_turn_id") if prior else None
+                new_target = metadata.get("answer_to_turn_id")
+                targets_compatible = not (prior_target and new_target and prior_target != new_target)
+                excluded_kinds = {"thinking", "repeat", "clarification", "recovery", "other"}
+                if (
+                    prior
+                    and prior["text"].strip()
+                    and targets_compatible
+                    and prior["metadata"].get("completion_state") in {"pending", "held", "complete"}
+                    and not prior["metadata"].get("uncertain")
+                    and prior_kind not in excluded_kinds
+                    and new_kind not in excluded_kinds
+                    and not metadata.get("after_recovery")
+                    and not (prior_kind == "introduction" and new_kind != "introduction")
+                ):
+                    heard = await (
+                        await conn.execute(
+                            """SELECT id FROM turns WHERE attempt_id=%s AND sequence>%s AND speaker='interviewer'
+                        AND (((heard_text!='' OR COALESCE((metadata->>'playback_ms')::float,0)>=160) AND metadata->>'action' NOT IN ('wait','listen'))
+                        OR metadata->>'action'='finish') LIMIT 1""",
+                            (attempt_id, prior["sequence"]),
+                        )
+                    ).fetchone()
+                    if not heard:
+                        prefix = prior["text"]
+                        prefix_segments = prior["metadata"].get("voice_prefix_segments", []) + prior[
+                            "metadata"
+                        ].get("recognition_segments", [])
+                        row_id, row_request = prior["id"], prior["request_id"]
+                        aliases = list(
+                            dict.fromkeys(prior["metadata"].get("voice_aliases", []) + [answer_id])
+                        )
+                        await conn.execute(
+                            """UPDATE turns SET metadata=metadata||'{"superseded_by_continuation":true}'
+                            WHERE attempt_id=%s AND sequence>%s AND speaker='interviewer' AND heard_text='' AND COALESCE((metadata->>'playback_ms')::float,0)<160""",
+                            (attempt_id, prior["sequence"]),
+                        )
+            text = (prefix + " " + text).strip()
+            metadata = {
+                **metadata,
+                "voice_prefix": prefix,
+                "voice_prefix_segments": prefix_segments,
+                "voice_aliases": aliases,
+                "completion_state": "pending"
+                if final and not ending
+                else "complete"
+                if final
+                else "recognizing",
+            }
+            if not final:
+                metadata["unfinished"] = True
+            if len(text) > self.settings.max_answer_chars:
+                text = text[: self.settings.max_answer_chars]
+                metadata.update(uncertain=True, continuation_incomplete=True, text_limit_reached=True)
+            elapsed_ms = min(
+                elapsed_ms, int((attempt["deadline"] - attempt["started_at"]).total_seconds() * 1000)
+            )
+            row = await (
+                await conn.execute(
+                    """INSERT INTO turns(id,attempt_id,request_id,speaker,text,elapsed_ms,metadata)
+                VALUES(%s,%s,%s,'candidate',%s,%s,%s)
+                ON CONFLICT(attempt_id,request_id) DO UPDATE SET text=excluded.text,
+                elapsed_ms=excluded.elapsed_ms,metadata=excluded.metadata RETURNING *""",
+                    (row_id, attempt_id, row_request, text, elapsed_ms, Jsonb(metadata)),
+                )
+            ).fetchone()
+            await conn.execute(
+                """UPDATE attempts SET revision=revision+1,pending_turn_id=%s,response_state=%s WHERE id=%s""",
+                (row["id"], "pending" if final else "recognizing", attempt_id),
+            )
+            return row, True
 
     async def resolve_candidate(
         self, attempt_id, owner, turn_id, revision, state, kind=None, wait_seconds=None
@@ -320,7 +446,7 @@ class Store:
             )
             await conn.execute(
                 """UPDATE turns SET metadata=metadata||'{"completion_state":"incomplete","unfinished":true}'
-                WHERE attempt_id=%s AND speaker='candidate' AND metadata->>'completion_state' IN ('pending','held')""",
+                WHERE attempt_id=%s AND speaker='candidate' AND metadata->>'completion_state' IN ('pending','held','recognizing')""",
                 (attempt_id,),
             )
             await conn.execute(

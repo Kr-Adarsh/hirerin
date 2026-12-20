@@ -86,6 +86,7 @@ class LiveAction(Model):
     objective_id: str | None = None
     required_question_id: str | None = None
     covered_question_ids: list[str] = Field(default_factory=list)
+    input_relation: Literal["answer", "continuation", "repeat", "recovery", "other"] = "answer"
     wait_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 
 
@@ -184,6 +185,10 @@ class ConditionEvidence(Model):
     )
     basis: Literal["direct", "equivalent", "inferred", "missing", "contradicted", "interviewer_only"]
     evidence: list[Evidence] = Field(default_factory=list, max_length=12)
+    gap_independent: bool = Field(
+        default=False,
+        description="True only after verifying the quoted claim does not depend on missing speech, cut boundaries, or an unfinished correction.",
+    )
 
 
 class AuditCheck(Model):
@@ -191,6 +196,17 @@ class AuditCheck(Model):
     identity: str
     description: str
     conditions: list[ConditionEvidence] = Field(min_length=1, max_length=20)
+    reviewed_turn_ids: list[str] = Field(
+        default_factory=list,
+        max_length=200,
+        description="For insufficient evidence: IDs of ALL supplied reliable candidate answers reviewed.",
+    )
+    lower_levels_considered: list[int] = Field(default_factory=list, max_length=5)
+    missing_conditions: list[str] = Field(
+        default_factory=list,
+        max_length=20,
+        description="For insufficient evidence: explain the specific unsupported rubric conditions after considering all published levels and the available descriptive reasoning.",
+    )
 
 
 class AuditRejection(Model):

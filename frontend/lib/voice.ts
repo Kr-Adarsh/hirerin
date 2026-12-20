@@ -41,6 +41,9 @@ export class VoiceClient {
   playing = new Set<AudioBufferSourceNode>();
   nextAudio = 0;
   phraseEnds = new Map<string, number>();
+  playbackChunks: { phraseId: string; start: number; end: number }[] = [];
+  lastProgress = new Map<string, number>();
+  completePhrases = new Set<string>();
   timers = new Set<ReturnType<typeof setTimeout>>();
   retryTimer: ReturnType<typeof setTimeout> | null = null;
   preparePromise: Promise<void> | null = null;
@@ -228,6 +231,7 @@ export class VoiceClient {
       if (this.voiced >= 0.128) {
         if (this.speaking && !this.blocked) {
           const start = performance.now();
+          this.reportPlayback();
           this.blocked = true;
           this.flush();
           const deviceLatency =
@@ -343,6 +347,7 @@ export class VoiceClient {
             );
           return;
         case "phrase_end":
+          this.completePhrases.add(String(event.phrase_id));
           if (Number(event.generation) === this.generation && !this.blocked) {
             const generation = this.generation;
             this.afterPlayback(String(event.phrase_id), () =>
@@ -504,6 +509,7 @@ export class VoiceClient {
     source.buffer = audio;
     source.connect(context.destination);
     source.onended = () => {
+      if (!this.blocked) this.reportPlayback();
       this.playing.delete(source);
       source.disconnect();
     };
@@ -511,6 +517,7 @@ export class VoiceClient {
     source.start(when);
     this.nextAudio = when + audio.duration;
     this.phraseEnds.set(phraseId, this.nextAudio);
+    this.playbackChunks.push({ phraseId, start: when, end: this.nextAudio });
     this.speaking = true;
     if (this.firstAudio) {
       this.firstAudio = false;
@@ -571,7 +578,42 @@ export class VoiceClient {
     if (this.socket?.readyState === WebSocket.OPEN)
       this.socket.send(JSON.stringify(message));
   }
+  reportPlayback() {
+    const context = this.context;
+    if (!context || context.state !== "running") return;
+    // AudioContext time runs ahead of the output device. Never acknowledge queued audio.
+    const audible =
+      context.currentTime -
+      (context.baseLatency || 0) -
+      (context.outputLatency || 0);
+    const durations = new Map<string, number>();
+    for (const chunk of this.playbackChunks) {
+      const duration = Math.max(0, Math.min(audible, chunk.end) - chunk.start);
+      durations.set(
+        chunk.phraseId,
+        (durations.get(chunk.phraseId) || 0) + duration,
+      );
+    }
+    for (const [phrase_id, duration] of durations) {
+      const audio_ms = Math.floor(duration * 1000);
+      if (audio_ms > (this.lastProgress.get(phrase_id) || 0)) {
+        this.send({
+          type: "playback_progress",
+          generation: this.generation,
+          phrase_id,
+          audio_ms,
+        });
+        this.lastProgress.set(phrase_id, audio_ms);
+      }
+      if (
+        this.completePhrases.has(phrase_id) &&
+        audible >= (this.phraseEnds.get(phrase_id) || Infinity)
+      )
+        this.send({ type: "played", generation: this.generation, phrase_id });
+    }
+  }
   flush() {
+    this.reportPlayback();
     for (const timer of this.timers) clearTimeout(timer);
     this.timers.clear();
     for (const node of this.playing) {
@@ -582,6 +624,9 @@ export class VoiceClient {
     }
     this.playing.clear();
     this.phraseEnds.clear();
+    this.playbackChunks = [];
+    this.lastProgress.clear();
+    this.completePhrases.clear();
     this.nextAudio = this.context?.currentTime || 0;
     this.speaking = false;
     this.inputState = "listening";

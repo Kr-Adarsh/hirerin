@@ -165,15 +165,20 @@ def test_rating_checks_selects_published_anchor_description(rating: int, attr: s
             "criterion_id": "reliable-writes",
             "selected_description": getattr(plan.competencies[0], attr),
             "candidate_evidence": [e.model_dump() for e in report.assessments[0].evidence],
+            "status": "assessed",
+            "published_levels": {
+                str(i): getattr(plan.competencies[0], name)
+                for i, name in enumerate(["below", "limited", "partial", "meets", "exceeds"])
+            },
         }
     ]
 
 
-def test_insufficient_evidence_requires_no_rating_check():
+def test_insufficient_evidence_requires_a_review_check():
     plan = make_v2_plan()
     report = make_v2_report(rating=None, status="insufficient_evidence")
-    assert rating_checks(plan, report) == []
-    assert audit_errors(EvidenceAudit(), plan, report, make_turns()) == []
+    assert rating_checks(plan, report)[0]["status"] == "insufficient_evidence"
+    assert audit_errors(EvidenceAudit(), plan, report, make_turns())
 
 
 @pytest.mark.parametrize(

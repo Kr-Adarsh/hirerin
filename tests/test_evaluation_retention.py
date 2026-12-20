@@ -189,8 +189,8 @@ def test_exact_span_snaps_stt_punctuation_and_rejects_ellipsis_or_invention():
     assert exact_span("gramming IS basically", raw) is None
     assert exact_span("", raw) is None
     stt_raw = "discrete options or fixed. ఆ definite choices and can make decisions."
+    # Non-Latin tokens can carry meaning; mismatched words require model repair.
     assert (
-        exact_span("discrete options or fixed. ఁ definite choices and can make decisions.", stt_raw)
-        == stt_raw.rstrip(".")
+        exact_span("discrete options or fixed. ఁ definite choices and can make decisions.", stt_raw) is None
     )
     assert exact_span("ఁ definite", stt_raw) is None

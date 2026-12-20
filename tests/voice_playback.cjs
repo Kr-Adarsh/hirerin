@@ -41,4 +41,32 @@ receive({ type: 'response_end', generation: 0, turn_id: 'obsolete' });
 assert.equal(pending.length, count);
 client.flush();
 assert.equal(client.phraseEnds.size, 0);
-console.log('Playback acknowledgement ordering passed, including reversed timers and stale generation.');
+// Interruption acknowledges ONLY audio actually emitted, even inside a long phrase.
+client.context = { currentTime: 1.0, state: 'running', baseLatency: 0.02, outputLatency: 0.03 };
+client.playbackChunks = [
+  { phraseId: 'partial', start: 0.2, end: 1.2 },
+  { phraseId: 'queued', start: 1.2, end: 1.7 },
+];
+client.phraseEnds.set('partial', 1.2);
+client.completePhrases.add('partial');
+let offset = sent.length;
+client.flush();
+let progress = sent.slice(offset).filter(e => e.type === 'playback_progress');
+assert.equal(progress.length, 1);
+assert.equal(progress[0].phrase_id, 'partial');
+assert.equal(progress[0].audio_ms, 750);
+assert(!sent.slice(offset).some(e => e.type === 'played'));
+// Fully played phrases are acknowledged before a delayed completion timer is discarded.
+client.playbackChunks = [{ phraseId: 'completed', start: 0.1, end: 0.8 }];
+client.phraseEnds.set('completed', 0.8);
+client.completePhrases.add('completed');
+offset = sent.length;
+client.flush();
+assert(sent.slice(offset).some(e => e.type === 'played' && e.phrase_id === 'completed'));
+// Suspended output and obsolete sockets cannot claim that queued audio was heard.
+client.context.state = 'suspended';
+client.playbackChunks = [{ phraseId: 'suspended', start: 0.1, end: 0.8 }];
+offset = sent.length;
+client.flush();
+assert.equal(sent.length, offset);
+console.log('Playback ordering, partial exposure, device latency, interruption and queued-audio checks passed.');

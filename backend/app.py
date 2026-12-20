@@ -4,6 +4,7 @@ import hashlib
 import logging
 import secrets
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Literal
 
 import jwt
@@ -22,6 +23,7 @@ from backend.db import Conflict, Store, digest, now
 from backend.evaluation import EvaluationWorker
 from backend.models import Consent, Decision, Plan, SetupRequest, identifier
 from backend.providers import Models, ProviderError
+from backend.recognition import SpeechRecovery
 from backend.scoring import AssessmentLabel, assessment_label
 from backend.security import CSRF_COOKIE, SESSION_COOKIE, csrf_check, current_recruiter, sign_in
 from backend.seed import example_plan
@@ -32,6 +34,10 @@ from backend.voice import SpeechOutput
 
 log = logging.getLogger(__name__)
 CONSENT_VERSION = "2026-12-v2"
+# Computed when the process imports code, not on a health request after files change.
+RUNTIME_REVISION = hashlib.sha256(
+    b"".join(p.name.encode() + p.read_bytes() for p in sorted(Path(__file__).parent.glob("*.py")))
+).hexdigest()[:16]
 
 
 class ProfileUpdate(BaseModel):
@@ -81,6 +87,7 @@ def create_app(settings=None, model_factory=Models, speech_factory=SpeechOutput,
         app.state.checkpointer, app.state.graph = checkpointer, make_controller(checkpointer)
         app.state.sessions = {}
         app.state.stt_slots = asyncio.Semaphore(settings.stt_streams)
+        app.state.speech_recovery = SpeechRecovery(settings) if settings.stt_recovery_enabled else None
         app.state.upload_slots = asyncio.Semaphore(2)
         worker = EvaluationWorker(store, models, checkpointer, app.state.sessions)
         app.state.worker = worker
@@ -94,6 +101,8 @@ def create_app(settings=None, model_factory=Models, speech_factory=SpeechOutput,
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             await models.close()
+            if app.state.speech_recovery:
+                await app.state.speech_recovery.close()
             await store.pool.close()
 
     app = FastAPI(title="Hirerin", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -129,6 +138,8 @@ def create_app(settings=None, model_factory=Models, speech_factory=SpeechOutput,
         await request.app.state.store.one("SELECT 1 AS ok")
         return {
             "status": "ok",
+            "runtime_revision": RUNTIME_REVISION,
+            "voice_protocol": 2,
             "voice_configured": request.app.state.models.ready,
             "google_configured": bool(settings.google_client_id and settings.google_client_secret),
             "local_development_login": settings.local_login,
@@ -742,6 +753,7 @@ def create_app(settings=None, model_factory=Models, speech_factory=SpeechOutput,
                 )
                 await websocket.close(code=1008)
         except ProviderError as exc:
+            log.warning("voice_provider_error code=%s", exc.code)
             with contextlib.suppress(RuntimeError, WebSocketDisconnect):
                 await websocket.send_json(
                     {"type": "error", "code": exc.code, "message": str(exc), "retryable": True}

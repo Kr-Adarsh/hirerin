@@ -194,7 +194,7 @@ def test_genuine_unfinished_thought_remains_silent_then_merges_correction_once(
         assert candidates[0]["metadata"]["completion_state"] == "complete" and not candidates[0][
             "metadata"
         ].get("unfinished")
-        assert len(candidates[0]["metadata"]["input_fingerprints"]) == 2
+        assert len(candidates[0]["metadata"]["voice_aliases"]) == 2
         assert len(harness.calls) == 2 and len(harness.tts) == initial_tts + 1
 
 
@@ -310,7 +310,8 @@ def test_recognition_failure_does_not_become_candidate_silence(client, monkeypat
         candidates = query(
             client, "SELECT * FROM turns WHERE attempt_id=%s AND speaker='candidate'", (attempt["id"],)
         )
-        assert not harness.calls and len(candidates) == bool(partial)
+        assert not harness.calls
+        assert len(candidates) == (1 if partial else 0)  # no phantom empty turn on empty transcript
         if partial:
             assert candidates[0]["text"] == partial and candidates[0]["metadata"]["uncertain"]
             assert candidates[0]["metadata"]["continuation_incomplete"]
@@ -413,7 +414,7 @@ def test_explicit_thinking_request_keeps_requested_duration_and_no_extra_reconsi
         monkeypatch,
         [0.98],
         ["I need twenty seconds to consider the question."],
-        [{"action": "wait", "wait_seconds": 20}],
+        [{"action": "wait", "wait_seconds": 20, "input_relation": "other"}],
     )
     _, share = published(client)
     attempt = consent(client, share)

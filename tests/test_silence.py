@@ -93,7 +93,7 @@ def test_explicit_thinking_duration_reconnect_and_continuation_keep_original_que
         client,
         monkeypatch,
         [
-            {"action": "wait", "wait_seconds": 30, "covered_question_ids": ["required-idempotency"]},
+            {"action": "wait", "input_relation": "other", "wait_seconds": 30, "covered_question_ids": ["required-idempotency"]},
             {"action": "probe", "objective_id": "reliable-writes"},
         ],
     )

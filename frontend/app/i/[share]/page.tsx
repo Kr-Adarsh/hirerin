@@ -65,6 +65,7 @@ export default function Candidate({
   const [endConfirm, setEndConfirm] = useState(false);
   const [needsGesture, setNeedsGesture] = useState(false);
   const [recoveryNote, setRecoveryNote] = useState("");
+  const [speechNotice, setSpeechNotice] = useState("");
   const [reconnectStopped, setReconnectStopped] = useState(false);
   const [resumedSession, setResumedSession] = useState(false);
   const [showRecoveryHint, setShowRecoveryHint] = useState(false);
@@ -139,6 +140,10 @@ export default function Candidate({
             if (event.recovered === true) setShowRecoveryHint(true);
             setReconnectStopped(false);
             setError("");
+            if (event.speech_gap === true)
+              setSpeechNotice(
+                "Your recognized words are saved. Some speech before reconnecting is unavailable; please continue from the affected part.",
+              );
             setStage("active");
             setState(
               typeof event.state === "string" &&
@@ -151,8 +156,14 @@ export default function Candidate({
         if (event.type === "clear") setState("listening");
         if (event.type === "answer_saved") {
           setShowRecoveryHint(false);
-          setState("thinking");
+          setState(
+            event.continuation_incomplete === true ? "listening" : "thinking",
+          );
+          if (event.continuation_incomplete !== true) setSpeechNotice("");
           setError("");
+        }
+        if (event.type === "speech_notice") {
+          setSpeechNotice(String(event.message));
         }
         if (event.type === "error") {
           setError(String(event.message || "Connection error."));
@@ -775,6 +786,11 @@ export default function Candidate({
                 />
               ))}
             </div>
+            {speechNotice && (
+              <p className="notice" role="status">
+                {speechNotice}
+              </p>
+            )}
             {renderRecoveryHint && (
               <p
                 className={`notice ${styles.recoveryNotice} ${fadingRecoveryHint ? styles.recoveryNoticeFading : ""}`}

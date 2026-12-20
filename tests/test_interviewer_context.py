@@ -67,7 +67,7 @@ def test_prompt_coverage_name_matches_action_contract_without_mutating_controlle
     assert state == {"covered_questions": ["an-addressed-item"], "remaining_seconds": 80}
 
 
-def test_probe_progress_counts_distinct_answered_delivered_questions_and_keeps_heard_prefix_only():
+def test_probe_progress_counts_distinct_answered_delivered_questions_and_labels_partial_playback():
     turns = [
         turn("q1", "interviewer", "How would you validate that change?"),
         turn("a1", "candidate", "I would compare source totals."),
@@ -87,11 +87,12 @@ def test_probe_progress_counts_distinct_answered_delivered_questions_and_keeps_h
     result = context(turns)
     assert result["answered_probes"] == {"analysis": 1}
     by_id = {t["turn_id"]: t for t in result["objective_history"]}
-    assert by_id["partial"]["heard_text"] == "What if"
+    assert by_id["partial"]["heard_text"] == (
+        "[Playback interrupted; wording generated, not fully confirmed heard] Invented unheard suffix"
+    )
     assert "unheard" not in by_id
     assert by_id["q1"]["answered_by"] == ["a1"]
     assert by_id["pending"]["answered_by"] == []
-    assert "Invented unheard suffix" not in json.dumps(result)
 
 
 def test_a_full_question_after_interruption_can_count_once_when_answered():
