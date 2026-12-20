@@ -1,0 +1,46 @@
+"""Explicit auditor acceptance stub for pipeline tests, not a semantic validator."""
+
+import json
+
+from backend.models import EvidenceAudit
+
+
+def accepted_audit(messages):
+    payload = json.loads(messages[1]["content"])
+    checks = [
+        {
+            "target": "criterion",
+            "identity": item["criterion_id"],
+            "description": item["selected_description"],
+            "conditions": [
+                {
+                    "condition": item["selected_description"],
+                    "basis": "direct",
+                    "evidence": item["candidate_evidence"],
+                }
+            ],
+        }
+        for item in payload.get("rating_checks", [])
+    ]
+    checks.extend(
+        {
+            "target": "qualification",
+            "identity": q["requirement"],
+            "description": q["requirement"],
+            "conditions": [
+                {
+                    "condition": q["requirement"],
+                    "basis": "direct",
+                    "evidence": [
+                        {
+                            "turn_id": q["turn_id"],
+                            "quote": q["quote"],
+                            "supports": "Synthetic explicit self-report.",
+                        }
+                    ],
+                }
+            ],
+        }
+        for q in payload.get("qualification_checks", [])
+    )
+    return EvidenceAudit(checks=checks)

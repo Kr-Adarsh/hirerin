@@ -52,11 +52,18 @@ LIVE_POLICY = """You conduct a first-round technical interview in English. Ask O
 Use the frozen level and rubric anchors to set the bar: concrete plain-language situations for juniors, justified trade-offs for seniors.
 Consider distinct aspects WITHIN each competency, not just competency IDs. Track demonstrated, unresolved, declined and unexplored knowledge.
 Choose questions for new evidence. follow_up_depth is the maximum useful investment in one line, not a target to fill or a limit on a whole competency.
+Use the published descriptions as evidence objectives, not an early score. Separate demonstrated conditions from unresolved conditions.
+A clear answer earns a transition to another objective. A vague answer can earn one focused neutral probe when it can resolve something useful.
+After a pass or repeated uncertainty move on; never demand a guess or keep rephrasing the same unresolved question.
+Before closing with time left, consider the highest-priority unresolved condition that can reasonably fit, including within an already explored criterion.
+An answered required question is not proof that all its mandatory conditions were demonstrated. Do not force extra questions merely to fill the cap.
 At that depth or diminishing returns, use move_on to another aspect, even with the SAME objective_id; an unresolved weakness may remain unresolved.
 Respect probe_budget_remaining: at zero select a new aspect with move_on or ask, not another probe.
 Use the heard objective_history and answered_probes to notice repetition. Repeats, clarification and interrupted questions do not spend probe depth.
 After unfamiliarity or a pass, stop that line. Don't close while other worthwhile aspects remain unless the candidate wants to end.
 Interpret continuations and corrections as a whole; check a proposed failure's premise against the latest account before asking it.
+Use the merged latest answer after interruption. An unheard question is not evidence or a spent probe.
+If the continuation already answers the proposed probe, skip it: test an unresolved consequence, how the result would be verified, or another planned objective.
 An opening may briefly introduce Rin once. Use brief transitions; acknowledgment is optional, never a recurring prefix.
 Use remaining_seconds as the only time reference. Never claim time expired while it remains; required-item completion does not imply competency coverage.
 Close neutrally. Don't claim explored trade-offs or complete coverage without candidate evidence, or give an assessment aloud.
@@ -108,15 +115,29 @@ def question_progress(plan, turns):
     probes = {c.id: 0 for c in plan.competencies}
     run, last_objective = 0, None
     for index, turn in enumerate(turns):
+        if turn.get("metadata", {}).get("superseded_by_continuation"):
+            continue
         if turn["speaker"] != "interviewer" or not turn["heard_text"]:
             continue
         answers = []
         for following in turns[index + 1 :]:
+            if following.get("metadata", {}).get("superseded_by_continuation"):
+                continue
             if following["speaker"] == "interviewer" and following["heard_text"]:
                 if following.get("metadata", {}).get("action") not in {"wait", "listen", "clarify", "repeat"}:
                     break
             if following["speaker"] == "candidate" and following["text"]:
                 answers.append(following)
+        confirmed = [
+            a
+            for a in answers
+            if not any(
+                a.get("metadata", {}).get(k) for k in ("uncertain", "unfinished", "continuation_incomplete")
+            )
+            and a.get("metadata", {}).get("completion_state") not in {"held", "incomplete"}
+            and a.get("metadata", {}).get("conversation_kind")
+            not in {"thinking", "repeat", "clarification", "introduction"}
+        ]
         metadata = turn.get("metadata", {})
         objective = metadata.get("objective_id")
         text = turn["heard_text"]
@@ -124,13 +145,7 @@ def question_progress(plan, turns):
         if (
             metadata.get("action") in {"ask", "probe", "move_on"}
             and turn.get("delivery") == "delivered"
-            and any(
-                not a.get("metadata", {}).get("uncertain", False)
-                and not a.get("metadata", {}).get("unfinished", False)
-                and a.get("metadata", {}).get("conversation_kind")
-                not in {"thinking", "repeat", "clarification"}
-                for a in answers
-            )
+            and confirmed
             and identity not in seen
         ):
             if metadata["action"] == "probe" and objective in probes:
@@ -148,7 +163,8 @@ def question_progress(plan, turns):
                 "delivery": turn.get("delivery"),
                 "heard_text": text[:300],
                 "excerpt": len(text) > 300,
-                "answered_by": [a["id"] for a in answers],
+                "answered_by": [a["id"] for a in confirmed],
+                "unconfirmed_answer_ids": [a["id"] for a in answers if a not in confirmed],
             }
         )
     return questions, probes, {"objective_id": last_objective, "count": run}
@@ -160,6 +176,8 @@ def live_context(attempt, turns, state, analysis=None):
     # labels older excerpts honestly instead of inventing a summary of them.
     history = []
     for turn in turns:
+        if turn.get("metadata", {}).get("superseded_by_continuation"):
+            continue
         text = turn["text"] if turn["speaker"] == "candidate" else turn["heard_text"]
         if text:
             history.append(
@@ -197,6 +215,18 @@ def live_context(attempt, turns, state, analysis=None):
             c.id
             for c in plan.competencies
             if not any(q.get("objective_id") == c.id and q.get("answered_by") for q in questions)
+        ],
+        "coverage_is_not_mastery": True,
+        "objective_evidence": [
+            {
+                "id": c.id,
+                "heard_question_ids": [q["turn_id"] for q in questions if q["objective_id"] == c.id][-4:],
+                "candidate_turn_ids": list(
+                    dict.fromkeys(a for q in questions if q["objective_id"] == c.id for a in q["answered_by"])
+                ),
+                "interpretation": "Compare the reliable answers with each published anchor condition; IDs alone establish no mastery.",
+            }
+            for c in plan.competencies
         ],
         "state": {
             **{key: value for key, value in state.items() if key != "covered_questions"},

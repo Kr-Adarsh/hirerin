@@ -150,3 +150,34 @@ def test_zero_depth_still_allows_primary_questions_and_expiry_allows_only_finish
     state = {"remaining_seconds": 150, "probe_budget_remaining": 0}
     assert "ask" in boundaries(state)["permitted_actions"]
     assert boundaries({**state, "remaining_seconds": 0})["permitted_actions"] == ["finish"]
+
+
+def test_merged_continuation_supersedes_unheard_probe_without_consuming_depth():
+    turns = [
+        turn("q", "interviewer", "How would you retain the conversation?", action="ask"),
+        turn(
+            "a",
+            "candidate",
+            "I retain rolling summaries and recent messages, and verify them against source turns.",
+        ),
+        turn("obsolete", "interviewer", "How would you summarize?", heard="", delivery="interrupted"),
+    ]
+    turns[-1]["metadata"]["superseded_by_continuation"] = True
+    result = context(turns)
+    assert result["answered_probes"] == {"analysis": 0}
+    assert result["objective_evidence"][0]["candidate_turn_ids"] == ["a"]
+    assert "obsolete" not in json.dumps(result)
+    assert result["coverage_is_not_mastery"] is True
+    assert "verify them against source turns" in result["recent_transcript"][-1]["text"]
+
+
+def test_uncertain_or_held_answer_is_visible_without_marking_objective_as_answered():
+    turns = [
+        turn("q", "interviewer", "How would you verify that?"),
+        turn("a", "candidate", "A partial thought"),
+    ]
+    turns[-1]["metadata"]["completion_state"] = "held"
+    result = context(turns)
+    assert result["answered_probes"] == {"analysis": 0}
+    assert result["criteria_without_recorded_answered_question"] == ["analysis"]
+    assert result["objective_history"][0]["unconfirmed_answer_ids"] == ["a"]

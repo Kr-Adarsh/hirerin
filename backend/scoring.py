@@ -1,6 +1,48 @@
 from fractions import Fraction
+from typing import Literal
 
 from backend.models import NumericEvaluation, Plan, ScoreSummary
+
+AssessmentLabel = Literal[
+    "Incomplete", "Needs review", "Mixed evidence", "Strong", "Prepared", "Developing", "Significant gaps"
+]
+
+
+def assessment_label(report, status):
+    session = {
+        "active": "In progress",
+        "in_progress": "In progress",
+        "ready": "Not started",
+        "not_started": "Not started",
+        "processing": "Processing",
+        "report_failed": "Failed",
+        "failed": "Failed",
+    }
+    if status in session:
+        return session[status]
+    if not report:
+        return "Incomplete"
+    score = report.get("scoring")
+    if not score:
+        ratings = report.get("assessments", [])
+        return str(ratings[0]["rating"]).replace("_", " ") if len(ratings) == 1 else "Legacy assessment"
+    if not score["complete"] or score["final_score"] is None or score.get("unresolved"):
+        return "Incomplete"
+    if score["critical_flags"]:
+        return "Needs review"
+    value = score["final_score"]
+    if value >= 75 and any(
+        a.get("status") == "assessed" and isinstance(a.get("rating"), int) and a["rating"] < 3
+        for a in report.get("assessments", [])
+    ):
+        return "Mixed evidence"
+    if value >= 87.5:
+        return "Strong"
+    if value >= 75:
+        return "Prepared"
+    if value >= 50:
+        return "Developing"
+    return "Significant gaps"
 
 
 def summarize(plan: Plan, report: NumericEvaluation) -> ScoreSummary:

@@ -168,3 +168,62 @@ async def test_close_flush_does_not_launch_background_work():
     await session.answer("A confirmed prefix.", {"input_request_id": "stable-close-id"})
     await asyncio.gather(*session.analyses)
     assert not calls and session.response is None
+
+
+def test_unspoken_primary_action_cannot_mutate_coverage_before_fallback_listens(client, monkeypatch):
+    import json
+
+    interview, share = published(client)
+    attempt = consent(client, share)
+    plan = interview["draft"]
+    plan["questions"].append(
+        {
+            "id": "natural",
+            "text": "Explain recovery.",
+            "verbatim": False,
+            "expected_seconds": 30,
+            "competency_ids": ["reliable-writes"],
+        }
+    )
+    query(
+        client,
+        "UPDATE plan_versions SET plan=%s::jsonb WHERE id=(SELECT plan_version_id FROM attempts WHERE id=%s) RETURNING id",
+        (json.dumps(plan), attempt["id"]),
+    )
+    client.app.state.models.pools["gemini:fixture"] = object()
+    providers = []
+
+    async def stream(messages, provider="groq", metric=None):
+        providers.append(provider)
+        if provider == "groq":
+            yield '{"action":"move_on","objective_id":"reliable-writes","covered_question_ids":["natural"]}'
+            await asyncio.sleep(0.03)
+            raise ProviderError("model_stream_failed")
+        yield '{"action":"listen","objective_id":"reliable-writes"}'
+
+    monkeypatch.setattr(client.app.state.models, "stream", stream)
+    with socket(client, share) as ws:
+        heard(ws)
+        answer(ws, "I would use a unique key, and then", "pending-before-fallback")
+        events = []
+        while True:
+            event = ws.receive_json()
+            events.append(event)
+            assert event["type"] != "error", event
+            if event["type"] == "state" and event["state"] == "collecting":
+                break
+        assert not any(e["type"] in {"phrase", "audio"} for e in events)
+        assert (
+            query(client, "SELECT covered_questions FROM attempts WHERE id=%s", (attempt["id"],))[0][
+                "covered_questions"
+            ]
+            == []
+        )
+        candidate = query(
+            client, "SELECT metadata FROM turns WHERE attempt_id=%s AND speaker='candidate'", (attempt["id"],)
+        )[0]
+        assert candidate["metadata"]["completion_state"] == "held"
+        ws.send_json({"type": "end"})
+        while ws.receive_json()["type"] != "completed":
+            pass
+    assert providers == ["groq", "gemini"]

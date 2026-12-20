@@ -6,6 +6,7 @@ import pytest
 from backend.evaluation import evaluate, validate_evidence
 from backend.models import EvidenceAudit, NumericEvaluation, Plan
 from backend.seed import example_plan
+from tests.evaluation_fixtures import accepted_audit
 
 
 def plan():
@@ -90,7 +91,7 @@ def test_numeric_evidence_fails_safely_on_broken_identity_or_citation(mutation):
 async def test_numeric_report_math_critical_review_and_normal_finish_use_assessment_status(rating):
     class Models:
         async def structured(self, messages, schema, **kwargs):
-            return EvidenceAudit(unsupported=[]) if schema is EvidenceAudit else result(rating)
+            return accepted_audit(messages) if schema is EvidenceAudit else result(rating)
 
     report = await evaluate(
         Models(),

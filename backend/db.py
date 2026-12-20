@@ -19,7 +19,9 @@ def digest(value):
 
 
 class Conflict(Exception):
-    pass
+    def __init__(self, message, *, code="connection_conflict"):
+        super().__init__(message)
+        self.code = code
 
 
 class Store:
@@ -121,7 +123,8 @@ class Store:
             ).fetchone()
             if active["n"] >= min(self.settings.active_interviews, self.settings.stt_streams):
                 raise Conflict(
-                    "All interview slots are busy. Please retry shortly; your clock has not started."
+                    "All interview slots are busy. Please retry shortly; your clock has not started.",
+                    code="capacity_full",
                 )
             await conn.execute(
                 """UPDATE attempts SET owner_id=%s,lease_until=now()+make_interval(secs=>%s),

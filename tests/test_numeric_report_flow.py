@@ -6,6 +6,7 @@ from test_reliability import socket
 
 from backend.models import EvidenceAudit, NumericEvaluation
 from backend.seed import example_plan
+from tests.evaluation_fixtures import accepted_audit
 
 
 def test_numeric_report_worker_results_and_legacy_snapshot_stay_separate(client, monkeypatch):
@@ -57,7 +58,7 @@ def test_numeric_report_worker_results_and_legacy_snapshot_stay_separate(client,
 
     async def model(messages, schema, **kwargs):
         if schema is EvidenceAudit:
-            return EvidenceAudit(unsupported=[])
+            return accepted_audit(messages)
         assert schema is NumericEvaluation
         return NumericEvaluation(
             summary="Local uniqueness demonstrated; recovery remains unresolved.",

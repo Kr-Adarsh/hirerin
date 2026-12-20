@@ -90,8 +90,8 @@ def test_second_tab_cannot_own_attempt_and_refresh_keeps_deadline(client):
     with client.websocket_connect(
         f"ws://localhost:3000/api/candidate/{share}/voice", headers=ORIGIN
     ) as resumed:
-        events = heard(resumed)
-        assert next(e["deadline"] for e in events if e["type"] == "ready") == deadline
+        event = resumed.receive_json()
+        assert event["type"] == "ready" and event["deadline"] == deadline
 
 
 def test_plan_versions_are_frozen_and_closing_link_preserves_resume(client):

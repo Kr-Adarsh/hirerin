@@ -176,8 +176,22 @@ class Evaluation(Model):
     needs_review: list[str] = Field(default_factory=list)
 
 
+class ConditionEvidence(Model):
+    condition: str = Field(min_length=1, max_length=1000)
+    basis: Literal["direct", "equivalent", "inferred", "missing", "contradicted", "interviewer_only"]
+    evidence: list[Evidence] = Field(default_factory=list, max_length=12)
+
+
+class AuditCheck(Model):
+    target: Literal["criterion", "qualification"]
+    identity: str
+    description: str
+    conditions: list[ConditionEvidence] = Field(min_length=1, max_length=20)
+
+
 class EvidenceAudit(Model):
     unsupported: list[str] = Field(default_factory=list)
+    checks: list[AuditCheck] = Field(default_factory=list, max_length=32)
 
 
 class NumericAssessment(Model):

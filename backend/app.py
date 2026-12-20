@@ -21,6 +21,7 @@ from backend.db import Conflict, Store, digest, now
 from backend.evaluation import EvaluationWorker
 from backend.models import Consent, Decision, Plan, SetupRequest, identifier
 from backend.providers import Models, ProviderError
+from backend.scoring import AssessmentLabel, assessment_label
 from backend.security import CSRF_COOKIE, SESSION_COOKIE, csrf_check, current_recruiter, sign_in
 from backend.seed import example_plan
 from backend.session import VoiceSession
@@ -313,19 +314,21 @@ def create_app(settings=None, model_factory=Models, speech_factory=SpeechOutput,
         q: str = Query(default="", max_length=120),
         role: str = Query(default="", max_length=120),
         interview: str = Query(default="", max_length=64),
+        assessment: AssessmentLabel | Literal[""] = "",
+        version: int | None = Query(default=None, ge=1),
         status: Literal["", "ready", "in_progress", "incomplete", "processing", "failed", "not_started"] = "",
         offset: int = Query(default=0, ge=0, le=100000),
         limit: int = Query(default=25, ge=1, le=100),
         recruiter=Depends(current_recruiter),
     ):
         # List metadata only. Transcript/report access still goes through the owned attempt route.
-        rows = await request.app.state.store.all(
-            """WITH visible AS (
+        sql = """WITH visible AS (
                 SELECT a.id,a.interview_id,a.consent->>'display_name' AS candidate_name,
                     v.plan->>'role' AS role,v.plan->>'level' AS level,v.number AS plan_number,
                     a.created_at,a.started_at,a.ended_at,a.finish_reason,
                     a.reviewer_decision->>'outcome' AS decision,a.report IS NOT NULL AS report_ready,
                     a.report->'scoring' AS scoring,a.report->>'summary' AS key_finding,
+                    a.report->'assessments' AS assessments,
                     CASE WHEN a.report->'scoring' IS NULL AND jsonb_array_length(a.report->'assessments')=1
                         THEN a.report->'assessments'->0->>'rating' END AS legacy_rating,
                     CASE a.status WHEN 'completed' THEN 'ready' WHEN 'active' THEN 'in_progress'
@@ -336,22 +339,44 @@ def create_app(settings=None, model_factory=Models, speech_factory=SpeechOutput,
                 WHERE i.recruiter_id=%s AND a.expires_at>now() AND a.status!='deleting'
             ) SELECT * FROM visible WHERE (%s='' OR interview_id=%s) AND (%s='' OR role=%s)
                 AND (%s='' OR status=%s)
+                AND (%s::int IS NULL OR plan_number=%s)
                 AND (%s='' OR strpos(lower(coalesce(candidate_name,'')||' '||role||' '||id),lower(%s))>0)
-                ORDER BY coalesce(ended_at,started_at,created_at) DESC,id DESC LIMIT %s OFFSET %s""",
-            (
-                recruiter["id"],
-                interview,
-                interview,
-                role,
-                role,
-                status,
-                status,
-                q.strip(),
-                q.strip(),
-                limit + 1,
-                offset,
-            ),
+                ORDER BY coalesce(ended_at,started_at,created_at) DESC,id DESC LIMIT %s OFFSET %s"""
+        params = (
+            recruiter["id"],
+            interview,
+            interview,
+            role,
+            role,
+            status,
+            status,
+            version,
+            version,
+            q.strip(),
+            q.strip(),
         )
+        rows, scanned, skipped = [], 0, 0
+        # Label filtering uses the same Python policy as the report. Scan small metadata
+        # pages only when needed, stopping once this result page and its sentinel are found.
+        while True:
+            batch = await request.app.state.store.all(
+                sql, (*params, 100 if assessment else limit + 1, scanned if assessment else offset)
+            )
+            for row in batch:
+                brief = {"scoring": row["scoring"], "assessments": row.pop("assessments") or []}
+                state = "completed" if row["status"] == "ready" else row["status"]
+                row["assessment_label"] = assessment_label(brief if row["report_ready"] else None, state)
+                if assessment and row["assessment_label"] != assessment:
+                    continue
+                if assessment and skipped < offset:
+                    skipped += 1
+                    continue
+                rows.append(row)
+                if len(rows) > limit:
+                    break
+            if not assessment or len(rows) > limit or len(batch) < 100:
+                break
+            scanned += len(batch)
         return {"items": rows[:limit], "has_more": len(rows) > limit}
 
     @app.post("/api/interviews", dependencies=[Depends(csrf_check)])
@@ -532,6 +557,7 @@ def create_app(settings=None, model_factory=Models, speech_factory=SpeechOutput,
     async def report(request: Request, attempt_id: str, recruiter=Depends(current_recruiter)):
         store = request.app.state.store
         attempt = await owned_attempt(store, attempt_id, recruiter)
+        attempt["assessment_label"] = assessment_label(attempt["report"], attempt["status"])
         attempt["candidate_name"] = attempt["consent"].get("display_name")
         for private in ("resume_hash", "ip_hash", "owner_id", "lease_until"):
             attempt.pop(private, None)
@@ -648,6 +674,13 @@ def create_app(settings=None, model_factory=Models, speech_factory=SpeechOutput,
             await websocket.close(code=1008)
             return
         await websocket.accept()
+        if attempt["deadline"] and attempt["deadline"] <= now() and attempt["status"] in {"ready", "active"}:
+            await websocket.app.state.store.finish(attempt["id"], "deadline")
+            attempt = await websocket.app.state.store.attempt(attempt["id"])
+        if attempt["status"] not in {"ready", "active"}:
+            await websocket.send_json({"type": "completed", "finish_reason": attempt["finish_reason"]})
+            await websocket.close(code=1000)
+            return
         session = VoiceSession(
             websocket,
             websocket.app.state.store,
@@ -661,7 +694,7 @@ def create_app(settings=None, model_factory=Models, speech_factory=SpeechOutput,
         except Conflict as exc:
             with contextlib.suppress(RuntimeError, WebSocketDisconnect):
                 await websocket.send_json(
-                    {"type": "error", "code": "connection_conflict", "message": str(exc), "retryable": True}
+                    {"type": "error", "code": exc.code, "message": str(exc), "retryable": True}
                 )
                 await websocket.close(code=1008)
         except ProviderError as exc:

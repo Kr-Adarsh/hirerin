@@ -301,3 +301,38 @@ def test_truncated_generation_is_a_failure_even_without_spoken_content(client, m
             await model.close()
 
     client.portal.call(run)
+
+
+def test_compact_audit_schema_keeps_enums_and_local_condition_validation(client, monkeypatch):
+    original = EvidenceAudit.model_json_schema()
+    calls = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        calls.append(body)
+        wire = json.dumps(body["generationConfig"]["responseJsonSchema"])
+        assert "minItems" not in wire and "maxItems" not in wire and "maxLength" not in wire
+        assert "interviewer_only" in wire and '"equivalent"' in wire
+        assert body["generationConfig"]["maxOutputTokens"] == 3000
+        value = (
+            {"checks": [{"target": "criterion", "identity": "c", "description": "Anchor", "conditions": []}]}
+            if len(calls) == 1
+            else {"checks": []}
+        )
+        return httpx.Response(
+            200, json={"candidates": [{"content": {"parts": [{"text": json.dumps(value)}]}}]}
+        )
+
+    model = adapter(client, monkeypatch, handler)
+
+    async def run():
+        try:
+            audit = await model.structured(
+                [{"role": "user", "content": "Synthetic audit"}], EvidenceAudit, compact_schema=True
+            )
+            assert audit.checks == []
+        finally:
+            await model.close()
+
+    client.portal.call(run)
+    assert len(calls) == 2 and EvidenceAudit.model_json_schema() == original

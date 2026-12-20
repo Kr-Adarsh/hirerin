@@ -69,8 +69,8 @@ def test_early_stt_failure_reports_error_and_reconnects_to_the_same_attempt(clie
             ws.receive_json()
         assert error.value.code == 1011
     with socket(client, share) as ws:
-        resumed = heard(ws)
-        assert any("checkout request" in e.get("text", "") for e in resumed)
+        resumed = ws.receive_json()
+        assert resumed["type"] == "ready" and "checkout request" in resumed["current_question"]
         answer(ws, "A unique database key.", "repeated-answer")
         heard(ws)
         ws.send_json({"type": "end"})

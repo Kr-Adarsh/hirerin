@@ -56,8 +56,8 @@ def test_saved_answer_is_idempotent_and_survives_reconnect(client):
         answer(ws, "A unique order key.", "stable-request")
         heard(ws)
     with socket(client, share) as ws:
-        resumed = heard(ws)
-        assert any("server crashed" in e.get("text", "") for e in resumed)
+        resumed = ws.receive_json()
+        assert resumed["type"] == "ready" and "server crashed" in resumed["current_question"]
         answer(ws, "A unique order key.", "stable-request")
         while ws.receive_json()["type"] != "answer_saved":
             pass
@@ -91,10 +91,12 @@ def test_resume_reconciles_delivered_prompt_with_pending_state(client, closing):
             (attempt["id"],),
         )
     with socket(client, share) as ws:
-        events = heard(ws)
-        expected = "Thank you." if closing else "A checkout request times out."
-        assert any(expected in e.get("text", "") for e in events)
-        if not closing:
+        if closing:
+            events = heard(ws)
+            assert any("Thank you." in e.get("text", "") for e in events)
+        else:
+            event = ws.receive_json()
+            assert event["type"] == "ready" and "checkout request" in event["current_question"]
             ws.send_json({"type": "end"})
         while ws.receive_json()["type"] != "completed":
             pass

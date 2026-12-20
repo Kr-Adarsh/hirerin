@@ -52,3 +52,23 @@ def test_unpublished_extra_wording_cannot_satisfy_verbatim_requirement(client):
         ws.send_json({"type": "end"})
         while ws.receive_json()["type"] != "completed":
             pass
+
+
+def test_refresh_of_partial_opening_replays_question_without_reintroducing_rin(client):
+    _, share = published(client)
+    attempt = consent(client, share)
+    with socket(client, share) as ws:
+        while ws.receive_json()["type"] != "phrase":
+            pass
+    with socket(client, share) as ws:
+        events = heard(ws)
+        assert [e["text"] for e in events if e["type"] == "phrase"] == [example_plan().questions[0].text]
+        ws.send_json({"type": "end"})
+        while ws.receive_json()["type"] != "completed":
+            pass
+    rows = query(
+        client,
+        "SELECT heard_text FROM turns WHERE attempt_id=%s AND speaker='interviewer' ORDER BY sequence",
+        (attempt["id"],),
+    )
+    assert rows[0]["heard_text"] == "" and INTRODUCTION not in rows[1]["heard_text"]

@@ -450,7 +450,7 @@ class VoiceSession:
                     if a not in {"probe", "wait", "listen", "repeat", "clarify"}
                 ]
             elif replay:
-                fixed = replay["text"].removeprefix(INTRODUCTION + " ") if repeat else replay["text"]
+                fixed = replay["text"].removeprefix(INTRODUCTION + " ")
                 fixed_action = LiveAction(
                     action=replay["metadata"].get("action", "ask"),
                     objective_id=objective,
@@ -512,6 +512,7 @@ class VoiceSession:
 
                         async def generate(provider):
                             nonlocal spoken
+                            pending_action = None
                             # Bound silence before any speakable phrase, including
                             # a stream that keeps sending metadata or a partial header.
                             async with asyncio.timeout(min(5, self.settings.model_timeout)) as deadline:
@@ -527,10 +528,20 @@ class VoiceSession:
                                     )
                                 ) as stream:
                                     async for kind, value in stream:
+                                        if kind == "action":
+                                            pending_action = value
+                                            continue
                                         if kind == "phrase":
+                                            if pending_action:
+                                                await queue.put(("action", pending_action))
+                                                pending_action = None
                                             spoken = True
                                             deadline.reschedule(None)
                                         await queue.put((kind, value))
+                                    # A header-only listen is complete. Other headers cannot
+                                    # mutate progression until the provider produces speech.
+                                    if pending_action and pending_action.action == "listen":
+                                        await queue.put(("action", pending_action))
 
                         try:
                             await generate("groq")
@@ -963,6 +974,23 @@ class VoiceSession:
                 and previous["delivery"] == "delivered"
                 and attempt["response_state"] == "idle"
             )
+            resume_listening = bool(
+                previous
+                and previous["speaker"] == "interviewer"
+                and previous["delivery"] == "delivered"
+                and previous["metadata"].get("action") in {"ask", "probe", "move_on", "clarify", "repeat"}
+            )
+            if resume_listening:
+                self.turn = previous
+                self.last_delivered_id = previous["id"]
+                self.current_action = LiveAction(action=previous["metadata"].get("action", "ask"))
+                self.quiet_since = time.monotonic()
+                # The delivered record is authoritative even after an older process
+                # crashed between delivery and clearing pending progression.
+                await self.store.execute(
+                    "UPDATE attempts SET response_state='idle',pending_turn_id=NULL WHERE id=%s AND owner_id=%s",
+                    (attempt_id, self.owner),
+                )
             if resume_wait:
                 self.current_action = LiveAction(
                     action="wait", wait_seconds=previous["metadata"].get("wait_seconds")
@@ -995,9 +1023,13 @@ class VoiceSession:
                     "server_time": now().isoformat(),
                     "sample_rate": 16000,
                     "state": "collecting" if resume_held else "waiting" if resume_wait else "listening",
+                    "current_question": technical["heard_text"].removeprefix(INTRODUCTION + " ")
+                    if technical
+                    else "",
+                    "recovered": bool(turns),
                 }
             )
-            if not resume_wait and not resume_held:
+            if not resume_wait and not resume_held and not resume_listening:
                 await self.launch_response(repeat=attempt["response_state"] == "idle")
             while not self.closed:
                 incoming = await self.ws.receive()

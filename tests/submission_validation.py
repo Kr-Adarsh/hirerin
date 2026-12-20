@@ -199,7 +199,7 @@ async def live(ledger, budget, persona):
         print(json.dumps({k: v for k, v in slot.items() if k not in {"models"}}, indent=2))
 
 
-async def replay(ledger, budget, name, *, observed=None):
+async def replay(ledger, budget, name, *, observed=None, audit_only=None):
     directory = OUTPUT / name
     directory.mkdir(exist_ok=False)
     turns, expected = observed if observed is not None else controlled_cases()[name]
@@ -234,18 +234,31 @@ async def replay(ledger, budget, name, *, observed=None):
 
     models.client.event_hooks = {"request": [request_hook], "response": [response_hook]}
     try:
-        report = await evaluate(
-            models,
-            {
-                "plan": plan(),
-                "finish_reason": "interviewer_complete",
-                "covered_questions": ["duplicate", "unknown"],
-            },
-            turns,
-        )
-        ratings = {a.competency_id: a.rating for a in report.assessments}
-        actual = [ratings[c["id"]] for c in plan()["competencies"]]
-        result.update(report=report.model_dump(), actual=actual, expected_match=actual == expected)
+        if audit_only is not None:
+            from backend.evaluation import audit_errors, audit_messages, evaluation_transcript
+            from backend.models import EvidenceAudit, NumericEvaluation
+
+            frozen = Plan.model_validate(plan())
+            report = NumericEvaluation.model_validate({k: v for k, v in audit_only.items() if k != "scoring"})
+            audit = await models.structured(
+                audit_messages(frozen, report, evaluation_transcript(turns)),
+                EvidenceAudit,
+                compact_schema=True,
+            )
+            result.update(audit=audit.model_dump(), audit_errors=audit_errors(audit, frozen, report, turns))
+        else:
+            report = await evaluate(
+                models,
+                {
+                    "plan": plan(),
+                    "finish_reason": "interviewer_complete",
+                    "covered_questions": ["duplicate", "unknown"],
+                },
+                turns,
+            )
+            ratings = {a.competency_id: a.rating for a in report.assessments}
+            actual = [ratings[c["id"]] for c in plan()["competencies"]]
+            result.update(report=report.model_dump(), actual=actual, expected_match=actual == expected)
     except ProviderError as exc:
         result["error"] = exc.code
     finally:

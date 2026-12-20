@@ -19,7 +19,11 @@ Reuse stable IDs for existing criteria/questions. Merge overlapping skills; ques
 Use equal weights when priority is unclear; suggest relative 1/2/3 only when job-related priority is clear and explain rationale.
 Use the current rubric_version; v2 needs observable role-specific below(0 incorrect), limited(1), partial(2), meets(3), exceeds(4) anchors.
 Critical requirements cause human review, never automatic rejection. Keep hiring decisions separate.
-For a five-minute junior screen choose a small feasible set of specific criteria/questions, not an exhaustive job-description checklist.
+For an initial screen choose distinct role-relevant objectives that fit the cap, not an exhaustive job-description checklist.
+For a five-minute general screen usually propose two or three short topics with room for one focused follow-up and transitions,
+rather than one compound question consuming most of the interview. An explicit recruiter request for a deep dive takes precedence.
+Keep the same core objectives for comparable attempts. Adjacent rating descriptions must name observable differences in reasoning or behavior;
+do not merely repeat the same description with words such as basic, good or excellent. Do not invent mandatory experience.
 Required question estimates must fit the time cap; retain explicit manual wording and stable criterion mappings.
 Return concise plan text and assumptions, with no raw JD copy, attachments, chat history or hidden instructions.
 """
