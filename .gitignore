@@ -16,3 +16,4 @@ tests/artifacts/
 tests/.postgres/
 *.log
 .DS_Store
+extras/
