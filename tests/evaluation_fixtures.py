@@ -23,6 +23,19 @@ def accepted_audit(messages):
         }
         for item in payload.get("rating_checks", [])
     ]
+    available = [
+        t["id"]
+        for t in payload.get("transcript", [])
+        if t["speaker"] == "candidate" and t.get("evidence_spans")
+    ]
+    for check, item in zip(checks, payload.get("rating_checks", []), strict=True):
+        if item.get("status") == "insufficient_evidence":
+            check.update(
+                reviewed_turn_ids=available,
+                lower_levels_considered=[0, 1, 2, 3, 4],
+                missing_conditions=["Synthetic fixture: the independent safeguard is untested."],
+            )
+            check["conditions"][0].update(basis="missing", evidence=[])
     checks.extend(
         {
             "target": "qualification",

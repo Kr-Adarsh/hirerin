@@ -5,6 +5,7 @@ from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
+from backend.conversation import exposed, question_context
 from backend.models import LiveAction, Plan
 from backend.providers import ProviderError, parse_json
 
@@ -104,7 +105,12 @@ Choose when to probe and when to ask the next required question, reserving enoug
 Use frozen relative priorities, not question frequency. Preserve time for untouched required topics before another probe.
 Criteria without a recorded answered question are exploration opportunities, not proof of missing knowledge or a score.
 To ask an unaddressed verbatim question, select action ask and its required_question_id; the controller will supply its exact text.
-First output a single JSON object on ONE LINE with keys action,objective_id,required_question_id,covered_question_ids.
+Partial playback is explicitly labeled: generated wording is context, not proof the candidate heard it all.
+Set input_relation=answer when the latest input addresses its associated question, continuation when it instead
+continues/corrects the PREVIOUS answer, repeat for an explicit repeat request, recovery for conversation/audio
+repair, or other for social comments. Do not repeat a partially played question that the candidate has answered.
+A continuation must not mark the interrupted new question answered. Resolve recovery without interpreting refusal.
+First output a single JSON object on ONE LINE with keys action,objective_id,required_question_id,covered_question_ids,input_relation.
 action is one of the permitted actions. objective_id must be a supplied competency ID.
 covered_question_ids may mark only non-verbatim required topics actually covered by the candidate.
 Then a newline and ONLY the short spoken question, or a concise closing sentence for finish.
@@ -123,38 +129,52 @@ def question_progress(plan, turns):
     for index, turn in enumerate(turns):
         if turn.get("metadata", {}).get("superseded_by_continuation"):
             continue
-        if (
-            turn["speaker"] != "interviewer"
-            or not turn["heard_text"]
-            or turn.get("metadata", {}).get("welcome")
-        ):
+        if turn["speaker"] != "interviewer" or not exposed(turn) or turn.get("metadata", {}).get("welcome"):
             continue
         answers = []
         for following in turns[index + 1 :]:
             if following.get("metadata", {}).get("superseded_by_continuation"):
                 continue
-            if following["speaker"] == "interviewer" and following["heard_text"]:
+            if following["speaker"] == "interviewer" and exposed(following):
                 if following.get("metadata", {}).get("action") not in {"wait", "listen", "clarify", "repeat"}:
                     break
             if following["speaker"] == "candidate" and following["text"]:
-                answers.append(following)
+                target = following.get("metadata", {}).get("answer_to_turn_id")
+                if not target or target == turn["id"]:
+                    answers.append(following)
+        # Explicit links survive a later question and semantic reassociation of a correction.
+        answers = list(
+            {
+                a["id"]: a
+                for a in answers
+                + [
+                    t
+                    for t in turns[index + 1 :]
+                    if t["speaker"] == "candidate"
+                    and t.get("metadata", {}).get("answer_to_turn_id") == turn["id"]
+                ]
+            }.values()
+        )
         confirmed = [
             a
             for a in answers
             if not any(
                 a.get("metadata", {}).get(k) for k in ("uncertain", "unfinished", "continuation_incomplete")
             )
-            and a.get("metadata", {}).get("completion_state") not in {"held", "incomplete"}
+            and a.get("metadata", {}).get("completion_state") not in {"held", "incomplete", "recognizing"}
             and a.get("metadata", {}).get("conversation_kind")
-            not in {"thinking", "repeat", "clarification", "introduction"}
+            not in {"thinking", "repeat", "clarification", "introduction", "recovery", "other"}
         ]
         metadata = turn.get("metadata", {})
         objective = metadata.get("objective_id")
-        text = turn["heard_text"]
+        text = question_context(turn)
         identity = (objective, " ".join(text.split()).casefold())
         if (
             metadata.get("action") in {"ask", "probe", "move_on"}
-            and turn.get("delivery") == "delivered"
+            and (
+                turn.get("delivery") == "delivered"
+                or any(a.get("metadata", {}).get("answer_to_turn_id") == turn["id"] for a in confirmed)
+            )
             and confirmed
             and identity not in seen
         ):
@@ -188,7 +208,7 @@ def live_context(attempt, turns, state, analysis=None):
     for turn in turns:
         if turn.get("metadata", {}).get("superseded_by_continuation"):
             continue
-        text = turn["text"] if turn["speaker"] == "candidate" else turn["heard_text"]
+        text = turn["text"] if turn["speaker"] == "candidate" else question_context(turn)
         if text:
             history.append(
                 {
@@ -200,6 +220,9 @@ def live_context(attempt, turns, state, analysis=None):
                     "unfinished": turn.get("metadata", {}).get("unfinished", False),
                     "completion_state": turn.get("metadata", {}).get("completion_state"),
                     "acoustic_endpoint": turn.get("metadata", {}).get("acoustic_endpoint"),
+                    "answer_to_turn_id": turn.get("metadata", {}).get("answer_to_turn_id"),
+                    "playback_ms": turn.get("metadata", {}).get("playback_ms", 0),
+                    "delivery": turn.get("delivery"),
                 }
             )
     recent = history[-8:]
@@ -325,6 +348,8 @@ async def action_stream(models, messages, state, plan, *, provider="groq", on_to
                     action = LiveAction.model_validate(parse_json(encoded_header.strip()))
                 except ValueError:
                     raise ProviderError("invalid_action_header") from None
+                if action.input_relation == "repeat":
+                    action.action = "repeat"
                 action.objective_id = action.objective_id or state.get("objective_id")
                 if action.action not in state["permitted_actions"] or (
                     action.objective_id and action.objective_id not in {c.id for c in plan.competencies}
@@ -340,9 +365,18 @@ async def action_stream(models, messages, state, plan, *, provider="groq", on_to
                 newly_covered = set(action.covered_question_ids) - set(state["covered_questions"])
                 if not newly_covered.issubset(natural_topics):
                     raise ProviderError("invalid_topic_coverage")
+                effective_covered = set(state["covered_questions"])
+                if action.input_relation in {"continuation", "repeat", "recovery", "other"}:
+                    effective_covered = set(
+                        [
+                            qid
+                            for qid in state["covered_questions"]
+                            if qid != state.get("provisional_required_id")
+                        ]
+                    )
                 missing = (
                     {q.id for q in plan.questions}
-                    - set(state["covered_questions"])
+                    - effective_covered
                     - set(action.covered_question_ids)
                     - set(state.get("unanswered_required_ids", []))
                 )
@@ -367,11 +401,7 @@ async def action_stream(models, messages, state, plan, *, provider="groq", on_to
                 verbatim = next(
                     (q for q in plan.questions if q.id == action.required_question_id and q.verbatim), None
                 )
-                if (
-                    verbatim
-                    and verbatim.id not in state["covered_questions"]
-                    and action.action in ("ask", "move_on")
-                ):
+                if verbatim and verbatim.id not in effective_covered and action.action in ("ask", "move_on"):
                     yield "phrase", verbatim.text
                     return
             else:

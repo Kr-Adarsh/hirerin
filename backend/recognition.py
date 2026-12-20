@@ -47,16 +47,17 @@ class SpeechRecovery:
                     if response.status_code != 200:
                         raise ProviderError(f"stt_recovery_http_{response.status_code}")
                     data = response.json()
-                    text = data.get("transcript")
-                    if (
-                        data.get("success") is not True
-                        or data.get("truncated")
-                        or not isinstance(text, str)
-                        or not text.strip()
-                        or len(text) > 16000
-                    ):
+                    if not isinstance(data, dict) or data.get("success") is not True:
                         raise ProviderError("stt_recovery_invalid")
-                    return text.strip()
+                    if data.get("truncated") is True:
+                        raise ProviderError("stt_recovery_truncated")
+                    text = data.get("transcript")
+                    if not isinstance(text, str) or len(text) > 16000:
+                        raise ProviderError("stt_recovery_invalid")
+                    cleaned = text.strip()
+                    if not cleaned:
+                        raise ProviderError("stt_recovery_empty")
+                    return cleaned
                 except httpx.HTTPError:
                     if attempt:
                         raise ProviderError("stt_recovery_failed") from None

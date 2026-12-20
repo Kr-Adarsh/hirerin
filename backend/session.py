@@ -16,6 +16,7 @@ from backend.controller import (
     question_progress,
     welcome_text,
 )
+from backend.conversation import exposed, question_context, recovery_only
 from backend.db import Conflict, digest, now
 from backend.models import AnalysisInput, AnalysisResult, LiveAction, Plan, identifier
 from backend.providers import ProviderError
@@ -30,7 +31,7 @@ def technical_turn(turns):
             t
             for t in reversed(turns)
             if t["speaker"] == "interviewer"
-            and t["heard_text"]
+            and exposed(t)
             and not t["metadata"].get("welcome")
             and (
                 t["metadata"].get("required_question_id")
@@ -41,8 +42,9 @@ def technical_turn(turns):
     )
 
 
-def required_id(plan, turn):
-    if not turn or turn["delivery"] != "delivered":
+def required_id(plan, turn, answer=None):
+    associated = answer and answer["metadata"].get("answer_to_turn_id") == (turn or {}).get("id")
+    if not turn or (turn["delivery"] != "delivered" and not (associated and exposed(turn))):
         return None
     question = next((q for q in plan.questions if q.id == turn["metadata"].get("required_question_id")), None)
     if question and (
@@ -69,6 +71,9 @@ class VoiceSession:
         self.beginning = False
         self.turn = None
         self.phrases = {}
+        self.phrase_audio_ms = {}
+        self.answer_question_id = None
+        self.answer_targets = {}
         self.current_action = None
         self.input = None
         self.last_answer_mono = None
@@ -89,6 +94,7 @@ class VoiceSession:
         self.listening_target = None
         self.current_control = None
         self.last_delivered_id = None
+        self.recovery_prompted_target = None
 
     async def send(self, event, generation=None):
         async with self.send_lock:
@@ -142,6 +148,11 @@ class VoiceSession:
         await self.send({"type": "state", "state": state, "generation": self.generation}, self.generation)
 
     async def speech_started(self):
+        # Playback controls arrive before microphone frames on the same socket.
+        # Capture the target before interrupt() clears self.turn; rotations keep it.
+        turns = await self.store.transcript(self.attempt_id)
+        target = technical_turn(turns)
+        self.answer_question_id = target["id"] if target else None
         self.quiet_version += 1
         self.quiet_since = None
         self.quiet_blocked = False
@@ -261,37 +272,83 @@ class VoiceSession:
                 )
             await self.metric("cancellation_count", 1)
 
+    def associated_metadata(self, metadata):
+        metadata = dict(metadata)
+        identity = metadata.get("voice_answer_id")
+        if identity:
+            if identity not in self.answer_targets:
+                self.answer_targets[identity] = self.answer_question_id
+                if len(self.answer_targets) > 64:
+                    self.answer_targets.pop(next(iter(self.answer_targets)))
+            target = self.answer_targets[identity]
+        else:
+            target = self.answer_question_id
+        if target:
+            metadata["answer_to_turn_id"] = target
+        return metadata
+
     async def checkpoint_answer(self, text, metadata):
+        if not text.strip():
+            return
+        metadata = self.associated_metadata(metadata)
         if self.welcoming:
             metadata = {**metadata, "conversation_kind": "introduction"}
         attempt = await self.store.attempt(self.attempt_id)
         if not attempt or attempt["status"] != "active":
             return
-        await self.store.save_voice_answer(
+        row, _ = await self.store.save_voice_answer(
             self.attempt_id,
             self.owner,
             text,
             int((now() - attempt["started_at"]).total_seconds() * 1000),
             metadata,
         )
-        await self.metric("voice_checkpoint", 1)
+        if row:
+            await self.metric("voice_checkpoint", 1)
 
     async def speech_notice(self, code):
         # Notice only: never interrupt the candidate, replay a question or invoke the model.
         self.quiet_blocked = True
         await self.metric("speech_unavailable_notice", 1)
-        await self.send(
-            {
-                "type": "speech_notice",
-                "code": code,
-                "message": "Some speech could not be recovered. Your saved words are safe. Please continue from the affected part; Rin will keep listening.",
-            }
+        target = self.answer_question_id or self.listening_target
+        can_prompt = (
+            code == "speech_unavailable"
+            and not self.ending
+            and not self.closed
+            and self.recovery_prompted_target != target
+            and not (self.input and getattr(self.input, "busy", False))
         )
+        message = (
+            "Some audio could not be captured. Please briefly repeat what you wanted to share."
+            if can_prompt
+            else "Some speech could not be recovered. Your saved words are safe. Please continue; Rin will keep listening."
+        )
+        await self.send({"type": "speech_notice", "code": code, "message": message})
+        if can_prompt and self.input and getattr(self.input, "recovery_prompted", False):
+            self.recovery_prompted_target = target
+            await self.launch_response(control="speech_gap")
 
     async def answer(self, text, metadata, request_id=None):
-        if not text.strip() and not (
-            metadata.get("voice_answer_id") and metadata.get("continuation_incomplete")
-        ):
+        metadata = self.associated_metadata(metadata)
+        previous_interviewer = await self.store.one(
+            """SELECT metadata FROM turns WHERE attempt_id=%s AND speaker='interviewer'
+            ORDER BY sequence DESC LIMIT 1""",
+            (self.attempt_id,),
+        )
+        after_recovery = bool(
+            previous_interviewer and previous_interviewer["metadata"].get("recovery_prompt")
+        )
+        if after_recovery:
+            metadata["after_recovery"] = True
+        if recovery_only(text, after_recovery=after_recovery):
+            metadata["conversation_kind"] = "recovery"
+        if not text.strip():
+            # Never persist empty captures as candidate turns or loop recovery prompts.
+            if metadata.get("continuation_incomplete") and not self.ending and not self.closed:
+                target = metadata.get("answer_to_turn_id") or self.listening_target
+                if self.recovery_prompted_target != target and not getattr(self.input, "busy", False):
+                    self.recovery_prompted_target = target
+                    await self.launch_response(control="speech_gap")
             return
         if len(text) > self.settings.max_answer_chars:
             raise ProviderError("answer_too_long", "Please split this answer into shorter parts.")
@@ -330,6 +387,8 @@ class VoiceSession:
                 final=True,
                 ending=self.ending,
             )
+            if not turn:
+                return
         else:
             turn, created = await self.store.commit_answer(
                 self.attempt_id,
@@ -356,10 +415,10 @@ class VoiceSession:
         if not created:
             return
         if not self.ending and not self.silence_advancing:
-            if not metadata.get("continuation_incomplete"):
-                await self.launch_response()
-            elif metadata.get("voice_answer_id") and not getattr(self.input, "busy", False):
-                await self.launch_response(control="speech_gap")
+            if metadata.get("conversation_kind") != "recovery" and not metadata.get("continuation_incomplete"):
+                self.recovery_prompted_target = None
+            # When substantive text is available, let the interviewer progress normally instead of looping speech_gap.
+            await self.launch_response()
 
     async def mark_addressed(self, attempt, question_id, turn):
         if not question_id:
@@ -407,8 +466,20 @@ class VoiceSession:
                 await self.finish("deadline")
                 return
             last_candidate = next((t for t in reversed(turns) if t["speaker"] == "candidate"), None)
-            technical = technical_turn(turns)
-            addressable = required_id(plan, technical)
+            target_id = (last_candidate or {}).get("metadata", {}).get("answer_to_turn_id")
+            technical = (
+                next(
+                    (
+                        t
+                        for t in turns
+                        if t["id"] == target_id and t["speaker"] == "interviewer" and exposed(t)
+                    ),
+                    None,
+                )
+                if target_id
+                else technical_turn(turns)
+            )
+            addressable = required_id(plan, technical, last_candidate)
             if (
                 not last_candidate
                 or not technical
@@ -416,7 +487,7 @@ class VoiceSession:
                 or last_candidate["metadata"].get("uncertain")
                 or last_candidate["metadata"].get("unfinished")
                 or last_candidate["metadata"].get("conversation_kind")
-                in {"thinking", "repeat", "clarification", "introduction"}
+                in {"thinking", "repeat", "clarification", "introduction", "recovery", "other"}
             ):
                 addressable = None
             no_response = list(
@@ -460,6 +531,7 @@ class VoiceSession:
                 ),
                 "remaining_seconds": remaining,
                 "required_question_id": unanswered[0].id if unanswered else None,
+                "provisional_required_id": addressable,
                 "permitted_actions": [],
                 "welcoming": self.welcoming,
             }
@@ -520,7 +592,7 @@ class VoiceSession:
                     else None
                 )
             elif control == "speech_gap":
-                fixed = "Some audio was lost. Your recognized words are saved. Please repeat just the missing part, then continue."
+                fixed = "Some audio could not be captured. Please briefly repeat what you wanted to share, or continue when ready."
                 fixed_action = LiveAction(action="wait", objective_id=objective)
             elif control == "checkin":
                 fixed = "Would you like a little more time, or shall we move on?"
@@ -557,6 +629,7 @@ class VoiceSession:
                 self.current_control = "checkin"
             await self.send({"type": "response", "generation": generation, "state": "thinking"}, generation)
             self.phrases = {}
+            self.phrase_audio_ms = {}
             queue = asyncio.Queue(maxsize=4)
             advisory = (
                 await self.store.one(
@@ -671,13 +744,61 @@ class VoiceSession:
                             break
                         if kind == "action":
                             action = value
+                            relation = "answer"
+                            if last_candidate and not replay and not control:
+                                relation = action.input_relation
+                                if last_candidate["metadata"].get("conversation_kind") == "recovery":
+                                    relation = "recovery"
+                                if relation == "continuation":
+                                    prior = next(
+                                        (
+                                            t
+                                            for t in reversed(turns)
+                                            if t["speaker"] == "candidate"
+                                            and t["sequence"] < last_candidate["sequence"]
+                                        ),
+                                        None,
+                                    )
+                                    prior_target = (prior or {}).get("metadata", {}).get("answer_to_turn_id")
+                                    if not prior_target and prior:
+                                        prior_question = technical_turn(
+                                            [t for t in turns if t["sequence"] < prior["sequence"]]
+                                        )
+                                        prior_target = prior_question["id"] if prior_question else None
+                                    merged = (
+                                        len(last_candidate["metadata"].get("voice_aliases", [])) > 1
+                                        or len(last_candidate["metadata"].get("input_fingerprints", {})) > 1
+                                    )
+                                    if prior and prior["metadata"].get("conversation_kind") == "introduction":
+                                        prior_target = None
+                                    if prior_target and not merged:
+                                        await self.store.execute(
+                                            "UPDATE turns SET metadata=metadata||%s WHERE id=%s AND attempt_id IN (SELECT id FROM attempts WHERE id=%s AND owner_id=%s AND lease_until>now() AND status='active' AND revision=%s)",
+                                            (
+                                                Jsonb(
+                                                    {
+                                                        "answer_to_turn_id": prior_target,
+                                                        "answer_relation": relation,
+                                                    }
+                                                ),
+                                                last_candidate["id"],
+                                                self.attempt_id,
+                                                self.owner,
+                                                attempt["revision"],
+                                            ),
+                                        )
+                                        last_candidate["metadata"]["answer_to_turn_id"] = prior_target
+                                    addressable = None
+                                elif relation in {"repeat", "recovery", "other"}:
+                                    addressable = None
                             self.current_action = action
                             if last_candidate and not replay and control not in {"checkin", "speech_gap"}:
-                                kind = {
-                                    "wait": "thinking",
-                                    "repeat": "repeat",
-                                    "clarify": "clarification",
-                                }.get(action.action)
+                                # Classify candidate turns from the candidate's input relation, never Rin's outgoing action.
+                                kind = last_candidate["metadata"].get("conversation_kind")
+                                if relation in {"repeat", "recovery", "other"}:
+                                    kind = "thinking" if (relation == "other" and action.action == "wait") else relation
+                                elif kind == "recovery" and relation in {"answer", "continuation"}:
+                                    kind = "recovery"
                                 if last_candidate["metadata"].get("completion_state") in {"pending", "held"}:
                                     resolved = await self.store.resolve_candidate(
                                         self.attempt_id,
@@ -701,7 +822,7 @@ class VoiceSession:
                                     await self.input_state("collecting")
                                     self.quiet_limit = action.wait_seconds or self.settings.thinking_seconds
                                     return
-                                if not kind:
+                                if not kind and action.action not in {"wait", "repeat", "clarify"}:
                                     await self.mark_addressed(attempt, addressable, technical)
                                     await self.metric("semantic_complete", 1)
                                     if self.settings.analyst_enabled and not self.ending and not self.closed:
@@ -780,6 +901,7 @@ class VoiceSession:
                                 "objective_id": action.objective_id,
                                 "required_question_id": action.required_question_id,
                                 "silence_checkin": self.current_control == "checkin",
+                                "recovery_prompt": self.current_control == "speech_gap",
                                 "wait_seconds": action.wait_seconds,
                             },
                         )
@@ -794,6 +916,7 @@ class VoiceSession:
                             self.welcoming = False
                         phrase_id = identifier()
                         self.phrases[phrase_id] = (question["id"], len(accumulated), generation)
+                        self.phrase_audio_ms[phrase_id] = 0
                         await self.send(
                             {
                                 "type": "phrase",
@@ -837,6 +960,9 @@ class VoiceSession:
                                 generation,
                             ):
                                 return
+                            self.phrase_audio_ms[phrase_id] += (
+                                len(pcm) * 1000 / (2 * getattr(self.speech, "sample_rate", 16000))
+                            )
                             audio_seconds += len(pcm) / (2 * getattr(self.speech, "sample_rate", 16000))
                         await self.send(
                             {"type": "phrase_end", "generation": generation, "phrase_id": phrase_id},
@@ -873,6 +999,24 @@ class VoiceSession:
                 self.beginning = False
             if self.response is asyncio.current_task():
                 self.response = None
+
+    async def playback_progress(self, message):
+        row = self.phrases.get(message.get("phrase_id"))
+        value = message.get("audio_ms")
+        if (
+            not row
+            or row[2] != message.get("generation")
+            or type(value) not in (int, float)
+            or not 0 <= value <= 180000
+        ):
+            return
+        played = min(value, self.phrase_audio_ms.get(message["phrase_id"], 0))
+        if played < 160:
+            return
+        await self.store.execute(
+            "UPDATE turns SET metadata=jsonb_set(metadata,'{playback_ms}',to_jsonb(GREATEST(COALESCE((metadata->>'playback_ms')::float,0),%s::float))) WHERE id=%s AND attempt_id=%s",
+            (played, row[0], self.attempt_id),
+        )
 
     async def acknowledge(self, message):
         row = self.phrases.get(message.get("phrase_id"))
@@ -919,6 +1063,7 @@ class VoiceSession:
                 await self.input_state("waiting", arm=False)
             elif self.current_action.action not in {"clarify", "repeat"}:
                 self.listening_target = self.turn["id"]
+                self.recovery_prompted_target = None
 
     async def analyze(self, turn):
         try:
@@ -1170,7 +1315,7 @@ class VoiceSession:
                     "server_time": now().isoformat(),
                     "sample_rate": 16000,
                     "state": "collecting" if resume_held else "waiting" if resume_wait else "listening",
-                    "current_question": technical["heard_text"].removeprefix(INTRODUCTION + " ")
+                    "current_question": question_context(technical).removeprefix(INTRODUCTION + " ")
                     if technical
                     else "When you are ready, say so or select Begin questions."
                     if self.welcoming and turns
@@ -1227,6 +1372,8 @@ class VoiceSession:
                             self.turn and self.turn["id"] == self.last_delivered_id
                         )
                         self.quiet_since = time.monotonic() if not self.muted and listening else None
+                    case "playback_progress":
+                        await self.playback_progress(message)
                     case "played":
                         await self.acknowledge(message)
                     case "delivered":

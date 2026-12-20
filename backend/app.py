@@ -4,6 +4,7 @@ import hashlib
 import logging
 import secrets
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Literal
 
 import jwt
@@ -33,6 +34,10 @@ from backend.voice import SpeechOutput
 
 log = logging.getLogger(__name__)
 CONSENT_VERSION = "2026-12-v2"
+# Computed when the process imports code, not on a health request after files change.
+RUNTIME_REVISION = hashlib.sha256(
+    b"".join(p.name.encode() + p.read_bytes() for p in sorted(Path(__file__).parent.glob("*.py")))
+).hexdigest()[:16]
 
 
 class ProfileUpdate(BaseModel):
@@ -133,6 +138,8 @@ def create_app(settings=None, model_factory=Models, speech_factory=SpeechOutput,
         await request.app.state.store.one("SELECT 1 AS ok")
         return {
             "status": "ok",
+            "runtime_revision": RUNTIME_REVISION,
+            "voice_protocol": 2,
             "voice_configured": request.app.state.models.ready,
             "google_configured": bool(settings.google_client_id and settings.google_client_secret),
             "local_development_login": settings.local_login,

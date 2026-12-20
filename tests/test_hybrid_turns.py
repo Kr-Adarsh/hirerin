@@ -310,9 +310,8 @@ def test_recognition_failure_does_not_become_candidate_silence(client, monkeypat
         candidates = query(
             client, "SELECT * FROM turns WHERE attempt_id=%s AND speaker='candidate'", (attempt["id"],)
         )
-        assert not harness.calls and len(candidates) == 1  # checkpoint records the incident, even without text
-        if not partial:
-            assert candidates[0]["text"] == "" and candidates[0]["metadata"]["continuation_incomplete"]
+        assert not harness.calls
+        assert len(candidates) == (1 if partial else 0)  # no phantom empty turn on empty transcript
         if partial:
             assert candidates[0]["text"] == partial and candidates[0]["metadata"]["uncertain"]
             assert candidates[0]["metadata"]["continuation_incomplete"]
@@ -415,7 +414,7 @@ def test_explicit_thinking_request_keeps_requested_duration_and_no_extra_reconsi
         monkeypatch,
         [0.98],
         ["I need twenty seconds to consider the question."],
-        [{"action": "wait", "wait_seconds": 20}],
+        [{"action": "wait", "wait_seconds": 20, "input_relation": "other"}],
     )
     _, share = published(client)
     attempt = consent(client, share)

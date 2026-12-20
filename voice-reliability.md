@@ -1,6 +1,6 @@
 # Voice reliability implementation
 
-December 21, 2026. Changes remain **uncommitted on `dev`**. Nothing pushed, merged or deployed. Evaluation logic, prompts, rubric and score arithmetic are unchanged.
+December 21, 2026. Stage 1 is preserved in commit **`dc240fc`** on `dev`. Stage 2 stabilization is prepared for commit on `dev` (not yet merged or pushed). Stage 1 left evaluation unchanged; Stage 2 adds the integrity safeguards below without changing the rubric, scoring arithmetic or model selection.
 
 ## Architecture and decisions
 
@@ -45,7 +45,7 @@ node tests/voice_playback.cjs
 
 Unrecognized audio does not survive browser/network loss or backend process death; recognized checkpoints do. There is no browser audio retransmission ring or permanent audio retention. Disabling rotation can let a capture exceed its ring; a later failure then preserves known finals but explicitly marks recovery unavailable. Recovery latency, quota pressure and short/silent clip rejection can require restatement. The original deadline continues running.
 
-The existing evaluator still excludes whole incomplete/uncertain turns. Reliable subsegments are preserved for the next evaluation phase; this implementation does not relax scoring eligibility or certify a partially recovered answer as complete. Existing answer-length limits still apply. Acoustic cut boundaries, provider segmentation behavior and real browser/network conditions require acceptance listening.
+Stage 2 now exposes exact, self-contained verified spans from incomplete answers. Unresolved speech stays restricted context; incomplete turns are never promoted wholesale. Auditors must explicitly verify independence from gaps before accepting a claim. Existing answer-length limits still apply. Acoustic cut boundaries, provider segmentation behavior and real browser/network conditions require acceptance listening.
 
 The opt-in test below uses **real provider quota**, an existing synthetic mono PCM16 16 kHz WAV, paced input, a forced upstream send failure, and the production recovery adapter. It writes no audio or application database records and prints counts only. The repository-local cached fixture is `tests/artifacts/voice-quality/ws-single-16000.wav`; set `VOICE_FIXTURE` to another existing synthetic WAV if that ignored artifact is absent. Do not use a candidate recording.
 
@@ -69,3 +69,11 @@ HIRERIN_LIVE=1 VOICE_SECONDS=180 VOICE_FAIL_AT=-1 VOICE_ROTATION_SECONDS=0 \
 Run these sequentially after checking the account's available quota/capacity. Inspect sample coverage, capture states and diagnostics, then listen to a real browser interview with 2–3-minute synthetic/consented answers, deliberate pauses and interruptions. Separately validate five-interview WebSocket-plus-REST capacity on the deployed route before raising concurrency. No production capacity or perfect-transcription claim follows from the offline simulations.
 
 Provider references: [realtime STT](https://docs.gnani.ai/api/STT/stt-websocket), [REST transcription](https://docs.gnani.ai/api/STT/speech-to-text).
+
+## Stage 2: association and evaluation integrity
+
+Partial audio exposure is acknowledged before interruption independently of complete-phrase acknowledgements; queued audio and output-device latency do not count as heard. Logical answers retain explicit question IDs. The existing interviewer decision can distinguish a new answer, a previous-answer continuation, repeat requests and recovery comments. Generated wording from partially played questions is labeled accurately in history. Unheard questions retain continuation/replay behavior; semantic completion of an associated answer can address an interrupted question.
+
+Evaluation rejects recovery complaints as technical evidence, permits only verified source spans from incomplete recognition, and requires gap-independent audit support. Citation repair preserves operators, numbers and non-Latin words, and repairs a wrong source ID only for a substantive uniquely matched quotation. Numeric insufficient-evidence decisions require an audit of all reliable answers, all five levels and specific unresolved conditions; no rating is forced. Existing reports were not regenerated.
+
+Stage 2 stabilization hardens recovery classification (`empty`/`truncated`/`invalid`/`failed`), keeps transport rotation independent of acoustic/SmartTurn endpointing (including silence after rotation), eliminates phantom empty turns and repeated `speech_gap` loops, enforces explicit `answer_to_turn_id` fencing in `save_voice_answer()`, scopes `recovery_only()` via conversation context without matching technical networking terms, merges contiguous verified `evidence_spans()` without crossing real gaps/conflicts/ambiguous boundaries, uses deterministic `qual_1` audit IDs, reconciles verified audit citations, preserves narrative when only qualifications fail, keeps `validation_history` out of recruiter-facing `needs_review`, and updates transcript labels in `AssessmentView.tsx`.

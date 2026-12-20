@@ -222,7 +222,7 @@ class Store:
                         await conn.execute(
                             """SELECT id FROM turns WHERE attempt_id=%s AND sequence>%s
                         AND speaker='interviewer' AND
-                        ((heard_text!='' AND metadata->>'action' NOT IN ('wait','listen')) OR metadata->>'action'='finish') LIMIT 1""",
+                        (((heard_text!='' OR COALESCE((metadata->>'playback_ms')::float,0)>=160) AND metadata->>'action' NOT IN ('wait','listen')) OR metadata->>'action'='finish') LIMIT 1""",
                             (attempt_id, candidate["sequence"]),
                         )
                     ).fetchone()
@@ -255,7 +255,7 @@ class Store:
                 # An unheard response belongs to the earlier input revision and cannot be replayed.
                 await conn.execute(
                     """UPDATE turns SET metadata=metadata||'{"superseded_by_continuation":true}'
-                    WHERE attempt_id=%s AND sequence>%s AND speaker='interviewer' AND heard_text=''""",
+                    WHERE attempt_id=%s AND sequence>%s AND speaker='interviewer' AND heard_text='' AND COALESCE((metadata->>'playback_ms')::float,0)<160""",
                     (attempt_id, continuation["sequence"]),
                 )
             else:
@@ -301,6 +301,11 @@ class Store:
                 or metadata["voice_revision"] <= existing["metadata"].get("voice_revision", -1)
             ):
                 return existing, False
+            # Never persist empty provisional checkpoints as phantom candidate turns.
+            if not existing and not text.strip():
+                return None, False
+            if existing and not text.strip() and existing["text"].strip():
+                text = existing["text"]
             prefix, prefix_segments = "", []
             row_id, row_request = answer_id, request_id
             aliases = [answer_id]
@@ -309,6 +314,8 @@ class Store:
                 aliases = existing["metadata"].get("voice_aliases", [answer_id])
                 prefix = existing["metadata"].get("voice_prefix", "")
                 prefix_segments = existing["metadata"].get("voice_prefix_segments", [])
+                if existing["metadata"].get("answer_to_turn_id"):
+                    metadata = {**metadata, "answer_to_turn_id": existing["metadata"]["answer_to_turn_id"]}
                 if existing["metadata"].get("conversation_kind") == "introduction":
                     metadata = {**metadata, "conversation_kind": "introduction"}
             else:
@@ -318,21 +325,27 @@ class Store:
                         (attempt_id,),
                     )
                 ).fetchone()
+                prior_kind = prior["metadata"].get("conversation_kind") if prior else None
+                new_kind = metadata.get("conversation_kind")
+                prior_target = prior["metadata"].get("answer_to_turn_id") if prior else None
+                new_target = metadata.get("answer_to_turn_id")
+                targets_compatible = not (prior_target and new_target and prior_target != new_target)
+                excluded_kinds = {"thinking", "repeat", "clarification", "recovery", "other"}
                 if (
                     prior
+                    and prior["text"].strip()
+                    and targets_compatible
                     and prior["metadata"].get("completion_state") in {"pending", "held", "complete"}
                     and not prior["metadata"].get("uncertain")
-                    and prior["metadata"].get("conversation_kind")
-                    not in {"thinking", "repeat", "clarification"}
-                    and not (
-                        prior["metadata"].get("conversation_kind") == "introduction"
-                        and metadata.get("conversation_kind") != "introduction"
-                    )
+                    and prior_kind not in excluded_kinds
+                    and new_kind not in excluded_kinds
+                    and not metadata.get("after_recovery")
+                    and not (prior_kind == "introduction" and new_kind != "introduction")
                 ):
                     heard = await (
                         await conn.execute(
                             """SELECT id FROM turns WHERE attempt_id=%s AND sequence>%s AND speaker='interviewer'
-                        AND ((heard_text!='' AND metadata->>'action' NOT IN ('wait','listen'))
+                        AND (((heard_text!='' OR COALESCE((metadata->>'playback_ms')::float,0)>=160) AND metadata->>'action' NOT IN ('wait','listen'))
                         OR metadata->>'action'='finish') LIMIT 1""",
                             (attempt_id, prior["sequence"]),
                         )
@@ -348,7 +361,7 @@ class Store:
                         )
                         await conn.execute(
                             """UPDATE turns SET metadata=metadata||'{"superseded_by_continuation":true}'
-                            WHERE attempt_id=%s AND sequence>%s AND speaker='interviewer' AND heard_text=''""",
+                            WHERE attempt_id=%s AND sequence>%s AND speaker='interviewer' AND heard_text='' AND COALESCE((metadata->>'playback_ms')::float,0)<160""",
                             (attempt_id, prior["sequence"]),
                         )
             text = (prefix + " " + text).strip()
@@ -365,8 +378,6 @@ class Store:
             }
             if not final:
                 metadata["unfinished"] = True
-            if metadata.get("uncertain"):
-                metadata["continuation_incomplete"] = True
             if len(text) > self.settings.max_answer_chars:
                 text = text[: self.settings.max_answer_chars]
                 metadata.update(uncertain=True, continuation_incomplete=True, text_limit_reached=True)

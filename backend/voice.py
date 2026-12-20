@@ -62,11 +62,13 @@ class Capture:
         self.finalized = {}
         self.starts = set()
         self.uncertain = False
+        self.conflicting_final_seen = False
         self.result = asyncio.get_running_loop().create_future()
         self.result_at = None
         self.end_requested = False
         self.buffer = deque(maxlen=1875)
         self.accepted_frames = 0
+        self.voiced_frames = 0
         self.capture_id = identifier()
         self.on_update = None
         self.context = {}
@@ -91,12 +93,15 @@ class Capture:
             "capture_id": self.capture_id,
             "text": " ".join(row[1] for _, row in sorted(self.finalized.items()) if row[1]),
             "uncertain": self.uncertain,
+            "conflicting_final_seen": self.conflicting_final_seen,
             "provider_segments": [
                 {"index": index, "utterance_id": row[0], "text": row[1]}
                 for index, row in sorted(self.finalized.items())
             ],
             "events": list(self.events),
             "frames": self.accepted_frames,
+            "voiced_frames": self.voiced_frames,
+            "speech_starts": len(self.starts),
         }
 
     def recovery_pcm(self):
@@ -222,6 +227,7 @@ class Capture:
                             if index in self.finalized:
                                 # Exact duplicates are idempotent; conflicting late finals must not rewrite a checkpoint.
                                 if self.finalized[index] != row:
+                                    self.conflicting_final_seen = True
                                     self.event("conflicting_final", index=index)
                                 continue
                             self.finalized[index] = row
@@ -384,6 +390,8 @@ class SpeechInput:
         self.retry_after = 0
         self.failure_run = 0
         self.gap_notice = False
+        self.recovery_prompted = False
+        self.capture_voiced_frames = 0
 
     def record_capture(self, capture, preroll_frames=0):
         if not self.pending_id:
@@ -452,6 +460,15 @@ class SpeechInput:
             self.gap_notice = True
             await self.on_notice(code)
 
+    async def notify_unrecovered_empty(self):
+        """Signal a genuine unrecovered gap with zero recognized text without saving a phantom turn."""
+        if not self.on_notice or self.recovery_prompted:
+            return
+        self.recovery_prompted = True
+        self.gap_notice = True
+        await self.metric("speech_unavailable", 1)
+        await self.on_notice("speech_unavailable")
+
     def restore(self, turn):
         metadata = turn["metadata"]
         self.pending_id = metadata["voice_answer_id"]
@@ -477,6 +494,7 @@ class SpeechInput:
         self.recognitions, self.segments, self.pending_id = [], [], None
         self.holding = self.waiting = True
         self.waiting_reason = "semantic"
+        self.recovery_prompted = False
 
     @property
     def busy(self):
@@ -484,6 +502,7 @@ class SpeechInput:
         return (
             self.starting
             or self.holding
+            or self.transport_pending
             or self.capture is not None
             or any(task is not current and not task.done() for task in self.finalizers)
         )
@@ -500,16 +519,17 @@ class SpeechInput:
         if not hasattr(capture, "voice_record"):
             self.record_capture(capture)
         capture.voice_record["state"] = "finalizing"
+        capture.voice_record.setdefault("voiced_frames", self.capture_voiced_frames)
+        self.capture_voiced_frames = 0
         if hasattr(capture, "end"):
             try:
                 capture.end()  # Commit now; an older recovery must not delay this provider's finalization.
             except ProviderError:
                 pass  # _finish consumes the failed result and owns recovery.
         if reason == "segment":
-            # A transport boundary is never a conversational endpoint, including VAD fallback.
-            self.holding = self.waiting = self.transport_pending = True
-            self.waiting_reason = "transport"
-        if self.decision and self.decision is not asyncio.current_task() and not self.decision.done():
+            # Transport rotation is independent of conversational/acoustic endpoint state.
+            self.transport_pending = True
+        elif self.decision and self.decision is not asyncio.current_task() and not self.decision.done():
             self.decision.cancel()
         task = asyncio.create_task(self._finish(capture, reason))
         self.finalizers.add(task)
@@ -517,14 +537,14 @@ class SpeechInput:
         task.add_done_callback(self.finalizers.discard)
         task.add_done_callback(lambda done: self.finishing.pop(done, None))
 
-    async def decide(self, capture, version, pcm):
+    async def decide(self, version, pcm):
         result = await self.endpoint.assess(pcm)
-        if self.closed or self.capture is not capture or version != self.version:
+        if self.closed or version != self.version:
             return
         await self.metric("smart_turn_ms", result.elapsed_ms)
         if result.probability is not None:
             await self.metric("smart_turn_probability", result.probability)
-        if self.closed or self.capture is not capture or version != self.version:
+        if self.closed or version != self.version:
             return
         if result.action == "WAIT":
             self.holding = self.waiting = True
@@ -533,9 +553,15 @@ class SpeechInput:
             await self.state("collecting")
         elif result.action == "COMPLETE":
             self.holding = self.waiting = False
-            await self.metric("turn_detection_ms", self.silence * 1000)
             self.waiting_reason = None
-            self.end_capture("complete")
+            await self.metric("turn_detection_ms", self.silence * 1000)
+            if self.capture:
+                self.end_capture("complete")
+            else:
+                self.transport_pending = False
+                task = asyncio.create_task(self.publish_held())
+                self.finalizers.add(task)
+                task.add_done_callback(self.finalizers.discard)
             await self.state("thinking")
         else:
             self.endpoint_failed = True
@@ -543,17 +569,18 @@ class SpeechInput:
 
     async def publish_held(self):
         async with self.result_lock:
-            if (self.segments or self.recognitions) and not self.busy and not self.closed:
+            if (self.segments or any(r["text"] for r in self.recognitions)) and not self.busy and not self.closed:
                 await self._result()
 
     async def release_acoustic_wait(self):
-        self.transport_pending = False
         self.holding = self.waiting = False
         self.waiting_reason = None
         await self.metric("acoustic_wait_release_ms", self.silence * 1000)
         if self.capture:
             self.end_capture("wait")
         else:
+            if not self.starting:
+                self.transport_pending = False
             task = asyncio.create_task(self.publish_held())
             self.finalizers.add(task)
             task.add_done_callback(self.finalizers.discard)
@@ -594,12 +621,38 @@ class SpeechInput:
                     self.decision.cancel()
             self.voiced = self.voiced + 0.032 if speech >= 0.7 else 0
             self.silence = self.silence + 0.032 if speech < 0.7 else 0
-            if self.waiting_reason in {"acoustic", "transport"} and self.silence >= getattr(
+            if self.waiting_reason == "acoustic" and self.silence >= getattr(
                 self.settings, "continuation_silence_seconds", 1.8
             ):
                 await self.release_acoustic_wait()
             if self.capture is None:
                 self.preroll.append(frame)
+                if self.transport_pending and self.voiced < 0.128 and not self.waiting_reason:
+                    smart = self.endpoint and self.endpoint.available and not self.endpoint_failed
+                    threshold = (
+                        self.settings.turn_silence_seconds
+                        if smart
+                        else getattr(self.settings, "vad_silence_seconds", 1.1)
+                    )
+                    if self.silence >= threshold:
+                        if smart:
+                            self.in_speech = False
+                            if self.assessed_version != self.version and (
+                                not self.decision or self.decision.done()
+                            ):
+                                self.assessed_version = self.version
+                                self.decision = asyncio.create_task(
+                                    self.decide(self.version, b"".join(self.history))
+                                )
+                        else:
+                            self.in_speech = False
+                            self.transport_pending = False
+                            self.holding = self.waiting = False
+                            self.waiting_reason = None
+                            await self.metric("turn_detection_ms", self.silence * 1000)
+                            await self.state("thinking")
+                            if not self.busy:
+                                await self.publish_held()
                 if self.voiced >= 0.128:
                     if len(self.finalizers) >= 2 or time.monotonic() < self.retry_after:
                         # Bounded overload/backoff: explicitly record speech we could not accept.
@@ -624,8 +677,7 @@ class SpeechInput:
                             await self.notice("speech_unavailable")
                         else:
                             self.recognitions[-1]["end_sample"] = self.total_samples
-                        self.holding = self.waiting = True
-                        self.waiting_reason = "transport"
+                        self.transport_pending = True
                         continue
                     self.starting = True
                     try:
@@ -633,12 +685,15 @@ class SpeechInput:
                             await self.on_speech()
                         if self.closed:
                             return
-                        self.holding = self.waiting = False
-                        self.waiting_reason = None
+                        if not self.transport_pending:
+                            self.holding = self.waiting = False
+                            self.waiting_reason = None
+                            self.recovery_prompted = False
                         self.in_speech = True
                         self.version += 1
                         self.endpoint_failed = False
                         self.capture = Capture(self.settings.gnani_key, self.metric, self.stt_slots)
+                        self.capture_voiced_frames = len(self.preroll)
                         self.record_capture(self.capture, len(self.preroll))
                         self.transport_pending = False
                         for old in self.preroll:
@@ -658,10 +713,15 @@ class SpeechInput:
                     await self.state("listening")
                     continue
                 self.duration += 0.032
+                if speech >= 0.7:
+                    self.capture_voiced_frames += 1
+                    if hasattr(self.capture, "voiced_frames"):
+                        self.capture.voiced_frames += 1
                 if speech >= 0.7 and self.voiced >= 0.128 and not self.in_speech:
                     self.in_speech = True
                     self.holding = self.waiting = False
                     self.waiting_reason = None
+                    self.recovery_prompted = False
                     await self.on_speech()
                     if self.closed:
                         return
@@ -672,22 +732,20 @@ class SpeechInput:
                     else getattr(self.settings, "vad_silence_seconds", 1.1)
                 )
                 rotation = getattr(self.settings, "stt_rotation_seconds", 50)
-                if rotation and self.duration >= rotation:
-                    self.end_capture("segment")
-                    await self.state("listening")
-                elif self.silence >= threshold and smart:
+                if self.silence >= threshold and smart:
                     self.in_speech = False
                     if self.assessed_version != self.version and (not self.decision or self.decision.done()):
                         self.assessed_version = self.version
-                        self.decision = asyncio.create_task(
-                            self.decide(self.capture, self.version, b"".join(self.history))
-                        )
+                        self.decision = asyncio.create_task(self.decide(self.version, b"".join(self.history)))
                 elif self.silence >= threshold:
                     await self.metric("turn_detection_ms", self.silence * 1000)
                     self.holding = self.waiting = False
                     self.waiting_reason = None
                     self.end_capture("vad")
                     await self.state("thinking")
+                elif rotation and self.duration >= rotation:
+                    self.end_capture("segment")
+                    await self.state("listening")
 
     async def recover_capture(self, capture, exc):
         record = capture.voice_record
@@ -716,21 +774,44 @@ class SpeechInput:
             if not pcm:
                 raise ProviderError("stt_recovery_empty")
             parts = []
+            unavailable = []
+            chunk_error = None
             async with asyncio.timeout(15):
                 for offset in range(0, len(pcm), 20 * 32000):
                     audio = pcm[offset : offset + 20 * 32000]
-                    text = await self.recovery.transcribe(audio)
-                    parts.append(
-                        {
-                            "start_sample": record["start_sample"] + offset // 2,
-                            "end_sample": record["start_sample"] + (offset + len(audio)) // 2,
-                            "text": text,
-                        }
-                    )
-                    record["recovery_parts"] = list(parts)
-                    self.queue_checkpoint()
+                    start_sample = record["start_sample"] + offset // 2
+                    end_sample = start_sample + len(audio) // 2
+                    try:
+                        text = await self.recovery.transcribe(audio)
+                        parts.append(
+                            {"start_sample": start_sample, "end_sample": end_sample, "text": text}
+                        )
+                        record["recovery_parts"] = list(parts)
+                        self.queue_checkpoint()
+                    except ProviderError as part_err:
+                        if part_err.code == "stt_recovery_empty" and len(pcm) <= 20 * 32000:
+                            raise
+                        chunk_error = part_err.code
+                        unavailable.append([start_sample, end_sample])
+            if not parts and chunk_error:
+                raise ProviderError(chunk_error)
             # Atomic replacement, never append the old prefix or guess away intentional repetitions.
             record["prior_finalized"] = record.get("provider_segments", [])
+            if unavailable:
+                # Partial recovery succeeded: preserve verified chunks while marking only unavailable ranges.
+                record.update(
+                    text=" ".join(p["text"] for p in parts),
+                    state="gap",
+                    uncertain=True,
+                    recovery_parts=parts,
+                    recovery_failure=chunk_error,
+                    unavailable_ranges=unavailable,
+                    unavailable_range=unavailable[0],
+                    boundary_ambiguous=len(parts) > 1,
+                )
+                await self.metric("stt_recovery_partial", 1)
+                await self.notice("speech_unavailable")
+                return record["text"], {"source": "gnani_rest", "uncertain": True}
             record.update(
                 text=" ".join(p["text"] for p in parts),
                 state="recovered",
@@ -753,8 +834,41 @@ class SpeechInput:
                 ),
             )
             return record["text"], {"source": "gnani_rest", "uncertain": False}
-        except (ProviderError, TimeoutError, AttributeError) as failure:
+        except (ProviderError, TimeoutError) as failure:
             code = failure.code if isinstance(failure, ProviderError) else "stt_recovery_timeout"
+            provider_segments = record.get("provider_segments", [])
+            has_provider_speech = bool(
+                provider_segments
+                or record.get("speech_starts")
+                or getattr(capture, "starts", None)
+                or any(e.get("event") in {"provider_error", "conflicting_final"} for e in record.get("events", []))
+            )
+            is_empty_no_speech = (
+                exc.code == "empty_transcript"
+                and code in {"stt_recovery_empty", "stt_recovery_unavailable"}
+                and not record.get("text", "").strip()
+                and not has_provider_speech
+            )
+            if is_empty_no_speech:
+                record.update(
+                    state="empty",
+                    uncertain=False,
+                    recovery_failure=code,
+                )
+                await self.metric("stt_empty_capture", 1)
+                log.info(
+                    "voice_recovery %s",
+                    json.dumps(
+                        {
+                            **self.context,
+                            "answer_id": self.pending_id,
+                            "capture_id": record["capture_id"],
+                            "outcome": "empty",
+                            "code": code,
+                        }
+                    ),
+                )
+                return "", {"source": "gnani", "uncertain": False, "empty": True}
             record.update(
                 state="gap",
                 uncertain=True,
@@ -774,7 +888,11 @@ class SpeechInput:
                     }
                 ),
             )
-            await self.notice("speech_unavailable")
+            if (
+                (exc.code != "empty_transcript" or has_provider_speech or code != "stt_recovery_empty")
+                and (self.segments or any(r["text"].strip() for r in self.recognitions))
+            ):
+                await self.notice("speech_unavailable")
             return record.get("text", ""), {"source": "gnani", "uncertain": True}
         finally:
             pcm = b""
@@ -817,7 +935,7 @@ class SpeechInput:
                 if reason:
                     metadata = {**metadata, "acoustic_endpoint": reason}
                 record = capture.voice_record
-                if record["state"] not in {"gap", "recovered"}:
+                if record["state"] not in {"gap", "recovered", "empty"}:
                     record.update(text=text, uncertain=metadata.get("uncertain", False), state="final")
                 self.queue_checkpoint()
                 if not self.closed:
@@ -826,10 +944,17 @@ class SpeechInput:
                     if item := self.finishing.get(asyncio.current_task()):
                         item[1] = True
                     if not self.busy:
-                        if self.segments:
+                        if self.segments or any(r["text"].strip() for r in self.recognitions):
                             await self._result(incomplete=any(r["state"] == "gap" for r in self.recognitions))
-                        elif self.recognitions and self.on_checkpoint:
-                            await self._result(incomplete=True)
+                        elif self.recognitions:
+                            had_gap = any(r["state"] == "gap" for r in self.recognitions)
+                            # Reconcile empty/no-speech captures cleanly instead of publishing phantom turns.
+                            self.recognitions, self.segments, self.pending_id = [], [], None
+                            self.transport_pending = False
+                            self.recovery_count = 0
+                            self.history.clear()
+                            if had_gap:
+                                await self.notify_unrecovered_empty()
             finally:
                 await capture.close()
                 if hasattr(capture, "buffer"):
@@ -843,16 +968,18 @@ class SpeechInput:
         segments = self.segments
         if self.recognitions:
             segments = [
-                (r["text"], {"uncertain": r.get("uncertain", False)}) for r in self.recognitions if r["text"]
+                (r["text"], {"uncertain": r.get("uncertain", False)})
+                for r in self.recognitions
+                if r["text"].strip()
             ]
-        if not segments and not (self.on_checkpoint and self.recognitions):
+        if not segments:
             return
-        metadata = dict(self.segments[-1][1] if self.segments else segments[0][1] if segments else {})
+        metadata = dict(self.segments[-1][1] if self.segments else segments[0][1])
         if self.on_checkpoint and self.recognitions:
             self.progress_revision += 1
             metadata.update(self.progress_metadata())
         metadata["input_request_id"] = self.pending_id
-        if segments and (endpoint := segments[-1][1].get("acoustic_endpoint")):
+        if self.segments and (endpoint := self.segments[-1][1].get("acoustic_endpoint")):
             metadata["acoustic_endpoint"] = endpoint
         metadata["uncertain"] = any(part.get("uncertain", False) for _, part in segments)
         if len(segments) > 1:
@@ -883,6 +1010,7 @@ class SpeechInput:
                     self.recovery_count = 0
                     if not incomplete:
                         self.gap_notice = False
+                        self.recovery_prompted = False
                     self.history.clear()
 
         # A commit may succeed just before a barge-in cancels the silence task.

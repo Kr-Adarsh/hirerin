@@ -723,10 +723,14 @@ def test_unrecoverable_answer_requests_only_missing_speech_then_accepts_continua
         )
         events = heard(ws)
         phrases = [e["text"] for e in events if e["type"] == "phrase"]
-        assert phrases == [
-            "Some audio was lost. Your recognized words are saved. Please repeat just the missing part, then continue."
-        ]
-        assert client.app.state.models.calls == []  # deterministic recovery, not another technical probe
+        if not prefix:
+            assert phrases == [
+                "Some audio could not be captured. Please briefly repeat what you wanted to share, or continue when ready."
+            ]
+            assert client.app.state.models.calls == []
+        else:
+            # When substantive recognized text exists, progress normally without a hardcoded speech_gap loop.
+            assert not any("Some audio" in p for p in phrases)
         answer(ws, "I would use a unique database key.", "restated-missing-part")
         heard(ws)
         ws.send_json({"type": "end"})
@@ -737,10 +741,15 @@ def test_unrecoverable_answer_requests_only_missing_speech_then_accepts_continua
         "SELECT text,metadata FROM turns WHERE attempt_id=%s AND speaker='candidate' ORDER BY sequence",
         (attempt["id"],),
     )
-    assert rows[0]["text"] == prefix and rows[0]["metadata"]["continuation_incomplete"]
-    assert rows[1]["text"] == "I would use a unique database key." and not rows[1]["metadata"].get(
-        "uncertain"
-    )
+    if not prefix:
+        # No phantom empty candidate turn persisted for an empty capture.
+        assert [r["text"] for r in rows] == ["I would use a unique database key."]
+        assert not rows[0]["metadata"].get("uncertain")
+    else:
+        assert rows[0]["text"] == prefix and rows[0]["metadata"]["continuation_incomplete"]
+        assert rows[1]["text"] == "I would use a unique database key." and not rows[1]["metadata"].get(
+            "uncertain"
+        )
 
 
 async def test_provider_commit_does_not_wait_behind_an_older_recovery(monkeypatch):

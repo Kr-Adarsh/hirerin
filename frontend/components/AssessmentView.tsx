@@ -506,7 +506,11 @@ export function AssessmentView({
                       <time>{timeLabel(t.elapsed_ms)}</time>
                     </div>
                     <p>
-                      {match >= 0 && highlight ? (
+                      {!text.trim() && t.speaker === "candidate" ? (
+                        <em className="subtle">
+                          No speech recognized in this capture.
+                        </em>
+                      ) : match >= 0 && highlight ? (
                         <>
                           {text.slice(0, match)}
                           <mark>{highlight.quote}</mark>
@@ -525,20 +529,51 @@ export function AssessmentView({
                             : "Generated text; not confirmed as heard."}
                         </small>
                       )}
-                    {t.metadata?.voice_answer_id &&
-                    t.metadata?.continuation_incomplete === true ? (
-                      <p className="notice">
-                        Speech recovery was incomplete. Recognized words are
-                        preserved; missing speech must not be treated as
-                        candidate behaviour.
-                      </p>
-                    ) : null}
-                    {t.metadata?.uncertain === true && (
-                      <p className="notice">
-                        Transcription uncertain · excluded from scoring until
-                        clarified
-                      </p>
-                    )}
+                    {(() => {
+                      if (t.speaker !== "candidate") return null;
+                      const segs = Array.isArray(
+                        t.metadata?.recognition_segments,
+                      )
+                        ? (t.metadata.recognition_segments as {
+                            state?: string;
+                          }[])
+                        : [];
+                      const hasGap = segs.some((s) => s?.state === "gap");
+                      const hasRecovered = segs.some(
+                        (s) => s?.state === "recovered",
+                      );
+                      const kind = t.metadata?.conversation_kind;
+                      return (
+                        <>
+                          {kind === "recovery" && (
+                            <small>
+                              Conversation / audio recovery note · excluded from
+                              scoring.
+                            </small>
+                          )}
+                          {hasGap && (
+                            <p className="notice">
+                              Some speech could not be recovered. Verified
+                              portions remain eligible; missing speech is not
+                              counted against the candidate.
+                            </p>
+                          )}
+                          {!hasGap && hasRecovered && (
+                            <small>
+                              Recovered from backup transcription · verified.
+                            </small>
+                          )}
+                          {!hasGap &&
+                            t.metadata?.uncertain === true &&
+                            kind !== "recovery" && (
+                              <p className="notice">
+                                Transcription uncertain · excluded from scoring
+                                until verified.
+                              </p>
+                            )}
+                        </>
+                      );
+                    })()}
                   </article>
                 );
               })}

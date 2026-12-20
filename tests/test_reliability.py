@@ -332,5 +332,5 @@ async def test_early_stt_close_rolls_over_without_crashing_feed():
     await speech.feed(b"\x00\x00" * 512)
     assert speech.capture is None
     assert len(speech.preroll) == 1
-    assert speech.holding and speech.waiting_reason == "transport"
+    assert speech.transport_pending and speech.waiting_reason is None and not speech.holding
     await speech.close()
