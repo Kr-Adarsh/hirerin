@@ -9,6 +9,7 @@ from typing import Literal
 import jwt
 from authlib.integrations.httpx_client import AsyncOAuth2Client
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg.types.json import Jsonb
@@ -96,6 +97,13 @@ def create_app(settings=None, model_factory=Models, speech_factory=SpeechOutput,
             await store.pool.close()
 
     app = FastAPI(title="Hirerin", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(settings.allowed_origins),
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "X-CSRF-Token", "If-Match"],
+    )
 
     @app.exception_handler(Conflict)
     async def conflict(request, exc):
@@ -702,7 +710,7 @@ def create_app(settings=None, model_factory=Models, speech_factory=SpeechOutput,
 
     @app.websocket("/api/candidate/{share}/voice")
     async def voice(websocket: WebSocket, share: str):
-        if websocket.headers.get("origin") != settings.public_origin:
+        if websocket.headers.get("origin") not in settings.allowed_origins:
             await websocket.close(code=1008)
             return
         attempt = await candidate_attempt(websocket, share)

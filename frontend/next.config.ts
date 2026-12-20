@@ -2,6 +2,13 @@ import type { NextConfig } from "next";
 
 const config: NextConfig = {
   output: "standalone",
+  allowedDevOrigins:
+    process.env.NODE_ENV === "development"
+      ? (process.env.DEV_ALLOWED_ORIGINS || "")
+          .split(",")
+          .map((origin) => origin.trim())
+          .filter(Boolean)
+      : [],
   async rewrites() {
     return [
       {

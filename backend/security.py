@@ -12,7 +12,7 @@ CSRF_COOKIE = "hirerin_csrf"
 
 
 def csrf_check(request: Request):
-    if request.headers.get("origin") != request.app.state.settings.public_origin:
+    if request.headers.get("origin") not in request.app.state.settings.allowed_origins:
         raise HTTPException(403, "Request origin is not allowed.")
     cookie, header = request.cookies.get(CSRF_COOKIE, ""), request.headers.get("x-csrf-token", "")
     if not cookie or not secrets.compare_digest(cookie, header):

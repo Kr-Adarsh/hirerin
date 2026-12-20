@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev --hostname 127.0.0.1",
+    "dev": "node --env-file-if-exists=../.env ./node_modules/next/dist/bin/next dev --hostname 127.0.0.1",
     "build": "next build && node scripts/standalone.mjs",
     "start": "HOSTNAME=127.0.0.1 node .next/standalone/server.js",
     "typecheck": "tsc --noEmit"

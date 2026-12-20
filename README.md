@@ -87,4 +87,4 @@ FastAPI owns audio and cancellation; LangGraph runs at turn boundaries. PostgreS
 
 English is currently supported. The application runs one API process; synthetic isolation checks are not a production-capacity claim. Generated assessments can still overinterpret incomplete answers, so inspect their cited evidence. Human listening, external Google sign-in, HTTPS/WebSockets and provider retention policies remain release checks. Raw candidate audio is not retained; attempt records expire after 30 days or earlier recruiter deletion.
 
-Docker Compose and Caddy configuration are included for a future HTTPS deployment. A public deployment and demo recording are separate release steps; no live URL or production benchmark is claimed here.
+[Azure deployment instructions](deploy/README.md) cover Docker Compose, Caddy, the exact environment variables and remaining production checks. A public deployment and demo recording are separate release steps; no live URL or production benchmark is claimed here.

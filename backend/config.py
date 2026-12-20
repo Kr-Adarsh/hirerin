@@ -1,6 +1,7 @@
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
@@ -13,6 +14,13 @@ class Settings:
     database_url: str = field(default_factory=lambda: os.getenv("DATABASE_URL", ""), repr=False)
     public_origin: str = field(
         default_factory=lambda: os.getenv("PUBLIC_ORIGIN", "http://localhost:3000").rstrip("/")
+    )
+    trusted_origins: tuple[str, ...] = field(
+        default_factory=lambda: tuple(
+            origin.strip().rstrip("/")
+            for origin in os.getenv("TRUSTED_ORIGINS", "").split(",")
+            if origin.strip()
+        )
     )
     jwt_secret: str = field(default_factory=lambda: os.getenv("JWT_SECRET", ""), repr=False)
     cookie_secure: bool = field(default_factory=lambda: os.getenv("COOKIE_SECURE", "true").lower() == "true")
@@ -69,9 +77,36 @@ class Settings:
     )
     audio_stale_seconds: float = field(default_factory=lambda: float(os.getenv("AUDIO_STALE_SECONDS", "2")))
 
+    @property
+    def allowed_origins(self):
+        return tuple(dict.fromkeys((self.public_origin, *self.trusted_origins)))
+
     def validate(self):
         if not self.database_url or len(self.jwt_secret) < 32:
             raise RuntimeError("Set DATABASE_URL and a JWT_SECRET of at least 32 characters.")
+        for origin in self.allowed_origins:
+            try:
+                parsed = urlsplit(origin)
+                valid = (
+                    parsed.scheme in {"http", "https"}
+                    and parsed.hostname
+                    and not any(c.isspace() for c in origin)
+                    and "*" not in origin
+                    and parsed.path == ""
+                    and not parsed.query
+                    and not parsed.fragment
+                    and parsed.username is None
+                    and parsed.password is None
+                )
+                parsed.port
+            except ValueError:
+                valid = False
+            if not valid:
+                raise RuntimeError(
+                    "PUBLIC_ORIGIN and TRUSTED_ORIGINS must be exact HTTP(S) origins without paths or wildcards."
+                )
+            if self.public_origin.startswith("https://") and parsed.scheme != "https":
+                raise RuntimeError("An HTTPS deployment may trust only HTTPS origins.")
         if self.local_login and self.public_origin not in ("http://localhost:3000", "http://127.0.0.1:3000"):
             raise RuntimeError("Development login is restricted to the local development origin.")
         if self.public_origin.startswith("https://") and not self.cookie_secure:
