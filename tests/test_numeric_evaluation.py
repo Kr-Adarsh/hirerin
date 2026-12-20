@@ -177,34 +177,7 @@ def test_retained_legacy_experiments_keep_labels_without_numeric_conversion(name
     assert original == snapshot
 
 
-@pytest.mark.parametrize(
-    "code", ["context_budget", "minute_quota", "daily_quota", "model_busy", "not_configured"]
-)
-async def test_independent_audit_preflight_fallback_keeps_partial_credit_and_marks_review(code):
-    from backend.providers import ProviderError
-
-    calls = []
-
-    class Models:
-        async def structured(self, messages, schema, *, provider="gemini", **kwargs):
-            calls.append((schema, provider))
-            if schema is NumericEvaluation:
-                return result(2)
-            if provider == "groq":
-                raise ProviderError(code)
-            return accepted_audit(messages)
-
-    report = await evaluate(
-        Models(),
-        {"plan": plan().model_dump(), "finish_reason": "candidate_end"},
-        [turn("answer", "I would enforce a database unique key.")],
-    )
-    assert report.assessments[0].rating == 2
-    assert any("Independent audit capacity" in item for item in report.needs_review)
-    assert calls == [(NumericEvaluation, "gemini"), (EvidenceAudit, "groq"), (EvidenceAudit, "gemini")]
-
-
-async def test_independent_audit_http_failure_preserves_provider_failure_boundary():
+async def test_v2_audit_uses_gemini_and_preserves_provider_failure_boundary():
     from backend.providers import ProviderError
 
     calls = []
@@ -223,4 +196,4 @@ async def test_independent_audit_http_failure_preserves_provider_failure_boundar
             [turn("answer", "I would enforce a database unique key.")],
         )
     assert failure.value.code == "provider_http_400"
-    assert calls == [(NumericEvaluation, "gemini"), (EvidenceAudit, "groq")]
+    assert calls == [(NumericEvaluation, "gemini"), (EvidenceAudit, "gemini")]

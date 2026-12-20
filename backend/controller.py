@@ -260,6 +260,11 @@ For readiness or a finished optional introduction, select ask with the first req
 For a thinking request choose wait; for an unfinished introduction choose listen. Clarify audio trouble as needed.
 Do not repeat the greeting. The original deadline still applies.
 """
+    elif not questions and state.get("unanswered_required_ids"):
+        policy += """
+No required technical question has been heard yet.
+Ask the next unanswered required_question_id directly; do not probe details mentioned during the introduction or mark required questions covered.
+"""
     if state.get("silence_event") == "partial_answer_after_checkin":
         policy += """\nThe candidate gave confirmed partial evidence and did not continue after a thinking window/check-in.
 This is not no-response or an incorrect answer. Preserve what they demonstrated and move to a different aspect.

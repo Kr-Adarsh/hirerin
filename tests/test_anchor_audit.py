@@ -118,7 +118,6 @@ def make_criterion_check(
     description: str | None = None,
     basis_pair: tuple[str, str] = ("direct", "equivalent"),
     second_evidence: list[Evidence] | None = None,
-    second_counterexample: str | None = None,
 ) -> AuditCheck:
     comp = plan.competencies[0]
     expected_desc = getattr(comp, ANCHOR_ATTRS[rating]) if description is None else description
@@ -140,13 +139,11 @@ def make_criterion_check(
         description=expected_desc,
         conditions=[
             ConditionEvidence(
-                counterexample=None,
                 condition=cond1,
                 basis=basis_pair[0],
                 evidence=db_ev,
             ),
             ConditionEvidence(
-                counterexample=second_counterexample,
                 condition=cond2,
                 basis=basis_pair[1],
                 evidence=idem_ev,
@@ -188,28 +185,6 @@ def test_audit_accepts_direct_and_equivalent_condition_support(basis_pair: tuple
     report = make_v2_report(rating=3)
     audit = EvidenceAudit(checks=[make_criterion_check(plan, rating=3, basis_pair=basis_pair)])
     assert audit_errors(audit, plan, report, make_turns()) == []
-
-
-@pytest.mark.parametrize("basis", ["direct", "equivalent"])
-def test_audit_rejects_concrete_counterexample_even_with_direct_or_equivalent_basis(basis: str):
-    plan = make_v2_plan()
-    report = make_v2_report(rating=3)
-    counterexample = "The client could generate a fresh idempotency key on each retry."
-    audit = EvidenceAudit(
-        checks=[
-            make_criterion_check(
-                plan,
-                rating=3,
-                basis_pair=("direct", basis),
-                second_counterexample=counterexample,
-            )
-        ]
-    )
-    errors = audit_errors(audit, plan, report, make_turns())
-    assert errors == [
-        f"reliable-writes: {MEETS_COND_2} is not established: {counterexample} "
-        "Choose the supported lower level or leave untested evidence unassessed."
-    ]
 
 
 def test_condition_summaries_need_not_concatenate_to_literal_anchor_text():
@@ -323,7 +298,6 @@ def test_self_reported_qualification_passes_with_explicit_direct_check():
         description=req,
         conditions=[
             ConditionEvidence(
-                counterexample=None,
                 condition=req,
                 basis="direct",
                 evidence=[Evidence(turn_id="turn-c1", quote=QUOTE_QUAL, supports="tenure")],
@@ -332,36 +306,6 @@ def test_self_reported_qualification_passes_with_explicit_direct_check():
     )
     audit = EvidenceAudit(checks=[make_criterion_check(plan, rating=3), qual_check])
     assert audit_errors(audit, plan, report, make_turns()) == []
-
-
-def test_self_reported_qualification_rejects_concrete_counterexample():
-    req = "5+ years backend Python"
-    plan = make_v2_plan(qualifications=[req])
-    report = make_v2_report(
-        rating=3,
-        qualifications=[
-            Qualification(requirement=req, status="self_reported", turn_id="turn-c1", quote=QUOTE_QUAL)
-        ],
-    )
-    counterexample = "The five years could be academic or part-time rather than production tenure."
-    qual_check = AuditCheck(
-        target="qualification",
-        identity=req,
-        description=req,
-        conditions=[
-            ConditionEvidence(
-                counterexample=counterexample,
-                condition=req,
-                basis="direct",
-                evidence=[Evidence(turn_id="turn-c1", quote=QUOTE_QUAL, supports="tenure")],
-            )
-        ],
-    )
-    audit = EvidenceAudit(checks=[make_criterion_check(plan, rating=3), qual_check])
-    assert audit_errors(audit, plan, report, make_turns()) == [
-        f"{req}: {req} is not established: {counterexample} "
-        "Choose the supported lower level or leave untested evidence unassessed."
-    ]
 
 
 @pytest.mark.parametrize("case", ["omitted", "missing", "inferred"])
@@ -383,7 +327,6 @@ def test_self_reported_qualification_rejects_omitted_missing_and_inferred(case: 
                 description=req,
                 conditions=[
                     ConditionEvidence(
-                        counterexample=None,
                         condition=req,
                         basis=case,
                         evidence=[Evidence(turn_id="turn-c1", quote=QUOTE_QUAL, supports="tenure")],
@@ -450,7 +393,6 @@ def test_legacy_v1_audit_ignores_v2_checks_and_counterexamples(unsupported: list
                 description=plan.competencies[0].meets,
                 conditions=[
                     ConditionEvidence(
-                        counterexample="A retry could use a new idempotency key.",
                         condition="provider idempotency",
                         basis="direct",
                         evidence=[
@@ -479,18 +421,16 @@ def test_v2_audit_preserves_unsupported_list_alongside_valid_checks():
     [
         (lambda: EvidenceAudit(unsupported=[], unexpected=True), "extra_forbidden"),
         (
-            lambda: ConditionEvidence(
-                counterexample=None, condition="idempotency", basis="direct", unexpected=True
-            ),
+            lambda: ConditionEvidence(condition="idempotency", basis="direct", unexpected=True),
             "extra_forbidden",
         ),
         (
-            lambda: ConditionEvidence(counterexample=None, condition="idempotency", basis="plausible"),
+            lambda: ConditionEvidence(condition="idempotency", basis="plausible"),
             "literal_error",
         ),
         (
-            lambda: ConditionEvidence(condition="idempotency", basis="direct"),
-            "missing",
+            lambda: ConditionEvidence(condition="idempotency", basis="direct", evidence=["e0"]),
+            "model_type",
         ),
         (
             lambda: AuditCheck(
@@ -534,25 +474,3 @@ def test_pydantic_audit_and_numeric_schemas_remain_strict(factory, expected_erro
     with pytest.raises(ValidationError) as exc_info:
         factory()
     assert expected_error_type in {err["type"] for err in exc_info.value.errors()}
-
-
-@pytest.mark.parametrize("reference", ["e0", "unknown-reference"])
-def test_audit_reference_resolves_only_an_existing_exact_candidate_citation(reference):
-    frozen, report = make_v2_plan(), make_v2_report(rating=3)
-    check = make_criterion_check(frozen, rating=3)
-    check.conditions[0].evidence = [reference]
-    errors = audit_errors(EvidenceAudit(checks=[check]), frozen, report, make_turns())
-    if reference == "e0":
-        assert errors == []
-    else:
-        assert errors == ["reliable-writes: unknown audit citation reference."]
-
-
-def test_audit_reference_cannot_make_an_invalid_report_quote_reliable():
-    frozen, report = make_v2_plan(), make_v2_report(rating=3)
-    report.assessments[0].evidence[0].quote = "An invented guarantee."
-    check = make_criterion_check(frozen, rating=3)
-    check.conditions[0].evidence = ["e0"]
-    assert audit_errors(EvidenceAudit(checks=[check]), frozen, report, make_turns()) == [
-        "reliable-writes: condition evidence must be an exact reliable candidate quote."
-    ]

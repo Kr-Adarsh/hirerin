@@ -39,9 +39,11 @@ class Models:
         self.reports = iter(reports)
         self.reject = reject
         self.calls = []
+        self.providers = []
 
     async def structured(self, messages, schema, **kwargs):
         self.calls.append(schema)
+        self.providers.append(kwargs.get("provider", "gemini"))
         if schema is not EvidenceAudit:
             return copy.deepcopy(next(self.reports))
         audit = accepted_audit(messages)
@@ -55,7 +57,7 @@ async def run(models, plan, turns):
 
 
 @pytest.mark.parametrize(
-    "failure", ["citation", "semantic", "missing_check", "counterexample", "unknown_ref", "duplicate"]
+    "failure", ["citation", "semantic", "missing_check", "inferred_basis", "bad_quote", "duplicate"]
 )
 async def test_one_rejected_target_does_not_erase_audited_partial_credit(failure):
     plan, turns, report = case()
@@ -78,10 +80,10 @@ async def test_one_rejected_target_does_not_erase_audited_partial_credit(failure
                 )
             elif failure == "missing_check":
                 audit.checks.remove(check)
-            elif failure == "counterexample":
-                check.conditions[0].counterexample = "The claimed guarantee can remain false."
-            elif failure == "unknown_ref":
-                check.conditions[0].evidence = ["not-a-citation"]
+            elif failure == "inferred_basis":
+                check.conditions[0].basis = "inferred"
+            elif failure == "bad_quote":
+                check.conditions[0].evidence[0].quote = "Invented quote."
         # Real model output is parsed into this schema before evaluation sees it.
         parsed = EvidenceAudit.model_validate(audit.model_dump())
         audit.unsupported = parsed.unsupported
@@ -164,9 +166,31 @@ async def test_ambiguous_audit_rejection_stays_fail_closed():
     assert any("could not be attributed" in reason for reason in result.needs_review)
 
 
-async def test_global_citation_references_are_not_renumbered_per_criterion():
+async def test_v2_evaluation_and_audit_both_run_on_gemini():
     plan, turns, report = case()
     models = Models([report])
     result = await run(models, plan, turns)
     assert [a.rating for a in result.assessments] == [2, 2]
     assert len(models.calls) == 2
+    assert models.providers == ["gemini", "gemini"]
+
+
+def test_exact_span_snaps_stt_punctuation_and_rejects_ellipsis_or_invention():
+    from backend.evaluation import exact_span
+
+    raw = "Absolutely, so traditional. Programming is basically writing code, while machine learning learns."
+    assert (
+        exact_span("traditional programming is basically writing code", raw)
+        == "traditional. Programming is basically writing code"
+    )
+    assert exact_span("traditional. Programming", raw) == "traditional. Programming"
+    assert exact_span("traditional ... machine learning", raw) is None
+    assert exact_span("traditional python programming", raw) is None
+    assert exact_span("gramming IS basically", raw) is None
+    assert exact_span("", raw) is None
+    stt_raw = "discrete options or fixed. ఆ definite choices and can make decisions."
+    assert (
+        exact_span("discrete options or fixed. ఁ definite choices and can make decisions.", stt_raw)
+        == stt_raw.rstrip(".")
+    )
+    assert exact_span("ఁ definite", stt_raw) is None

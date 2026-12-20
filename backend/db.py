@@ -209,12 +209,14 @@ class Store:
                         (attempt_id,),
                     )
                 ).fetchone()
+                prior_kind = candidate["metadata"].get("conversation_kind") if candidate else None
+                new_kind = metadata.get("conversation_kind")
                 if (
                     candidate
                     and candidate["metadata"].get("completion_state") in {"pending", "held", "complete"}
                     and not candidate["metadata"].get("uncertain")
-                    and candidate["metadata"].get("conversation_kind")
-                    not in {"thinking", "repeat", "clarification"}
+                    and prior_kind not in {"thinking", "repeat", "clarification"}
+                    and not (prior_kind == "introduction" and new_kind != "introduction")
                 ):
                     heard = await (
                         await conn.execute(
