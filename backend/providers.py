@@ -303,6 +303,14 @@ class Models:
 
     async def structured(self, messages, schema, *, background=True, provider="gemini", compact_schema=False):
         working = list(messages)
+        if provider == "groq":
+            working.insert(
+                0,
+                {
+                    "role": "system",
+                    "content": "Return one JSON object matching the response schema. The root must be an object, never an array. Do not use markdown.",
+                },
+            )
         for attempt in range(2):
             estimate = len(json.dumps(working)) // 3 + 3000
             async with self.slot(provider, estimate, background) as (pool, key, reservation):
@@ -342,6 +350,18 @@ class Models:
                     url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.settings.gemini_model}:generateContent"
                     headers = {"x-goog-api-key": key}
                 else:
+
+                    def strict_objects(value):
+                        if isinstance(value, list):
+                            return [strict_objects(item) for item in value]
+                        if not isinstance(value, dict):
+                            return value
+                        result = {key: strict_objects(item) for key, item in value.items()}
+                        if result.get("type") == "object" and "properties" in result:
+                            result["required"] = list(result["properties"])
+                            result["additionalProperties"] = False
+                        return result
+
                     body = {
                         "model": self.settings.groq_model,
                         "messages": working,
@@ -351,7 +371,7 @@ class Models:
                             "json_schema": {
                                 "name": schema.__name__,
                                 "strict": True,
-                                "schema": schema.model_json_schema(),
+                                "schema": strict_objects(schema.model_json_schema()),
                             },
                         },
                     }

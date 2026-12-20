@@ -6,6 +6,7 @@ from backend.models import EvidenceAudit
 
 
 def accepted_audit(messages):
+    """Return an unconditional acceptance audit fixture; not a semantic validator."""
     payload = json.loads(messages[1]["content"])
     checks = [
         {
@@ -14,9 +15,10 @@ def accepted_audit(messages):
             "description": item["selected_description"],
             "conditions": [
                 {
+                    "counterexample": None,
                     "condition": item["selected_description"],
                     "basis": "direct",
-                    "evidence": item["candidate_evidence"],
+                    "evidence": item.get("citation_ids", item.get("candidate_evidence", [])),
                 }
             ],
         }
@@ -29,6 +31,7 @@ def accepted_audit(messages):
             "description": q["requirement"],
             "conditions": [
                 {
+                    "counterexample": None,
                     "condition": q["requirement"],
                     "basis": "direct",
                     "evidence": [

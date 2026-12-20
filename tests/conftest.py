@@ -171,13 +171,17 @@ def consent(client, share):
     return response.json()
 
 
-def heard(ws):
+def heard(ws, *, begin=True):
     seen = []
+    begun = False
+    welcome_gen = None
     while True:
         event = ws.receive_json()
-        seen.append(event)
         if event["type"] == "error":
             raise AssertionError(event)
+        if welcome_gen is not None and event.get("generation") == welcome_gen:
+            continue
+        seen.append(event)
         if event["type"] == "phrase_end":
             ws.send_json(
                 {"type": "played", "generation": event["generation"], "phrase_id": event["phrase_id"]}
@@ -186,6 +190,16 @@ def heard(ws):
             ws.send_json(
                 {"type": "delivered", "generation": event["generation"], "turn_id": event["turn_id"]}
             )
+            if (
+                begin
+                and not begun
+                and any(e.get("type") == "phrase" and e.get("phase") == "welcome" for e in seen)
+            ):
+                ws.send_json({"type": "begin"})
+                begun = True
+                welcome_gen = event["generation"]
+                seen = [e for e in seen if e["type"] in {"ready", "clock"}]
+                continue
             return seen
 
 

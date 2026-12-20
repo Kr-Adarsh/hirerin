@@ -58,6 +58,7 @@ export default function Candidate({
   const [speaker, setSpeaker] = useState(false);
   const [speakerPlayed, setSpeakerPlayed] = useState(false);
   const [question, setQuestion] = useState("");
+  const [welcoming, setWelcoming] = useState(false);
   const [remaining, setRemaining] = useState<number | null>(null);
   const [muted, setMuted] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -102,6 +103,10 @@ export default function Candidate({
                 : prev,
             );
           }
+        }
+        if (event.type === "ready" || event.type === "phrase") {
+          if (typeof event.phase === "string")
+            setWelcoming(event.phase === "welcome");
         }
         if (event.type === "response") setState("thinking");
         if (event.type === "phrase" && typeof event.question === "string") {
@@ -699,18 +704,22 @@ export default function Candidate({
                 <span />
                 {muted
                   ? "Microphone muted"
-                  : {
-                      listening: "Listening to you",
-                      collecting: "Take your time…",
-                      waiting: "Take your time…",
-                      thinking: "Thinking about your answer",
-                      speaking: "Hirerin is speaking",
-                      connecting: "Connecting your interview",
-                      reconnecting: "Reconnecting your saved interview",
-                      disconnected: "Connection paused",
-                    }[state] || state}
+                  : welcoming && ["listening", "waiting"].includes(state)
+                    ? "Ready when you are"
+                    : {
+                        listening: "Listening to you",
+                        collecting: "Take your time…",
+                        waiting: "Take your time…",
+                        thinking: "Thinking about your answer",
+                        speaking: "Hirerin is speaking",
+                        connecting: "Connecting your interview",
+                        reconnecting: "Reconnecting your saved interview",
+                        disconnected: "Connection paused",
+                      }[state] || state}
               </div>
-              <p className={styles.hint}>Current question</p>
+              <p className={styles.hint}>
+                {welcoming ? "Welcome" : "Current question"}
+              </p>
               <div className="question" aria-live="polite">
                 <h2>
                   {question ||
@@ -748,6 +757,23 @@ export default function Candidate({
                 Less than a minute remains. The interview will end at the time
                 cap.
               </p>
+            )}
+            {welcoming && (
+              <div className="actions">
+                <button
+                  className="button"
+                  disabled={
+                    !["listening", "waiting", "collecting"].includes(state)
+                  }
+                  onClick={() => voice.current?.send({ type: "begin" })}
+                >
+                  Begin questions
+                </button>
+                <p className={styles.hint}>
+                  Your welcome and optional introduction are unscored. The
+                  interview clock is running.
+                </p>
+              </div>
             )}
             <div className={styles.controls}>
               <button

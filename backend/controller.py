@@ -23,6 +23,7 @@ class InterviewState(TypedDict):
     unanswered_required_ids: list[str]
     silence_event: str | None
     turn_completion_required: bool
+    welcoming: bool
 
 
 def boundaries(state):
@@ -46,6 +47,17 @@ def make_controller(checkpointer):
 
 CLOSING = "Thank you for your time. That concludes our interview."
 INTRODUCTION = "Hi, I'm Rin. Take a moment to think whenever you need."
+WELCOME_PREFIX = "Hi, I'm Rin."
+
+
+def welcome_text(plan):
+    optional = (
+        " You may give a brief introduction, or skip it."
+        if plan.duration_seconds >= 600
+        and plan.duration_seconds - sum(q.expected_seconds for q in plan.questions) >= 60
+        else ""
+    )
+    return f"{WELCOME_PREFIX} Take a moment to settle in.{optional} When you're ready, say so or select Begin questions."
 
 
 LIVE_POLICY = """You conduct a first-round technical interview in English. Ask ONE brief question at a time.
@@ -117,7 +129,11 @@ def question_progress(plan, turns):
     for index, turn in enumerate(turns):
         if turn.get("metadata", {}).get("superseded_by_continuation"):
             continue
-        if turn["speaker"] != "interviewer" or not turn["heard_text"]:
+        if (
+            turn["speaker"] != "interviewer"
+            or not turn["heard_text"]
+            or turn.get("metadata", {}).get("welcome")
+        ):
             continue
         answers = []
         for following in turns[index + 1 :]:
@@ -232,7 +248,7 @@ def live_context(attempt, turns, state, analysis=None):
             **{key: value for key, value in state.items() if key != "covered_questions"},
             "covered_question_ids": state.get("covered_questions", []),
         },
-        "phase": "conversation" if questions else "opening",
+        "phase": "welcome" if state.get("welcoming") else "conversation" if questions else "opening",
         "answered_probes": probes,
         "older_excerpts": older,
         "recent_transcript": recent,
@@ -241,6 +257,15 @@ def live_context(attempt, turns, state, analysis=None):
     if analysis:
         context["advisory_analysis"] = analysis
     policy = LIVE_POLICY
+    if state.get("welcoming"):
+        policy += """
+This is the unscored welcome/readiness phase, before technical questioning.
+The candidate may introduce themselves, say they are ready, skip an introduction or ask for time.
+Do not investigate or assess their introduction, mark objectives covered, or ask follow-ups about it.
+For readiness or a finished optional introduction, select ask with the first required_question_id when available.
+For a thinking request choose wait; for an unfinished introduction choose listen. Clarify audio trouble as needed.
+Do not repeat the greeting. The original deadline still applies.
+"""
     if state.get("silence_event") == "partial_answer_after_checkin":
         policy += """\nThe candidate gave confirmed partial evidence and did not continue after a thinking window/check-in.
 This is not no-response or an incorrect answer. Preserve what they demonstrated and move to a different aspect.

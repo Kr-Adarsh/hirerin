@@ -187,6 +187,19 @@ def main():
                 original = snapshot(recruiter, identity)
                 deadline = original["deadline"]
 
+                # A refresh during the unscored welcome resumes its readiness pause silently.
+                page.reload()
+                expect(page.get_by_role("status")).to_have_text("Ready when you are", timeout=15000)
+                expect(page.get_by_label("Your name", exact=True)).to_have_count(0)
+                assert not any(e["type"] == "phrase" for e in page.evaluate("window.__voiceEvents"))
+                page.screenshot(path=str(OUTPUT / "welcome-desktop.png"), full_page=True)
+                page.set_viewport_size({"width": 390, "height": 844})
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+                page.screenshot(path=str(OUTPUT / "welcome-mobile.png"), full_page=True)
+                page.set_viewport_size({"width": 1366, "height": 900})
+                page.get_by_role("button", name="Begin questions", exact=True).click()
+                expect(page.get_by_role("status")).to_have_text("Hirerin is speaking", timeout=10000)
+
                 # Refresh while the first question is still playing: no new onboarding or introduction.
                 page.reload()
                 expect(page.get_by_label("Your name", exact=True)).to_have_count(0)
@@ -277,6 +290,7 @@ def main():
                             "physical_speech": False,
                             "provider_calls": 0,
                             "verified": [
+                                "welcome-refresh-readiness-no-intro",
                                 "interviewer-refresh-no-intro",
                                 "unsaved-speech-refresh",
                                 "socket-loss",

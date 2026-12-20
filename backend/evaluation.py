@@ -5,7 +5,7 @@ import logging
 from psycopg.types.json import Jsonb
 
 from backend.db import now
-from backend.models import Evaluation, EvidenceAudit, NumericEvaluation, NumericReport, Plan
+from backend.models import Evaluation, Evidence, EvidenceAudit, NumericEvaluation, NumericReport, Plan
 from backend.providers import ProviderError
 from backend.scoring import summarize
 
@@ -24,6 +24,8 @@ Don't infer qualifications from technical fluency. Flag missing or uncertain req
 For each rating, unpack its published description into its mandatory parts and map EACH part to reliable candidate evidence.
 Equivalent reasoning counts; naming a related tool or mechanism does not establish an unstated decision, safeguard or guarantee.
 When a higher description is only partly supported, choose the lower description actually demonstrated; do not fill gaps from plausibility.
+Before choosing a level, check whether the candidate's statements could all be true without a mandatory decision or guarantee in that level.
+If so, that condition is not demonstrated. A related tool or standard practice does not close this gap.
 If no level is fairly established because the skill was untested, leave it unassessed. Explain the supported part and unresolved condition separately.
 Set evidence kind deliberately: a superseded mistake is conflicting context, not supporting evidence for a later corrected claim.
 A correction must explain the changed reasoning; preserve its chronology without treating the earlier error as the candidate's final position.
@@ -46,11 +48,23 @@ and that no claim comes only from Rin's question or hint. A self_reported qualif
 not inferred experience from adjacent technical fluency. Identify the offending criterion or qualification and the missing condition.
 For a numeric rubric return checks: one criterion check per assessed rating and one qualification check per self_reported requirement.
 Use the exact criterion ID or qualification requirement as identity and copy its full published description verbatim.
-Split the description into its mandatory conditions, each with a distinct basis and exact candidate evidence.
+Try to falsify the assessment rather than defend it. It is a set of claims, not a source of truth.
+List every mandatory condition of the full published description. Do not omit an independent decision or guarantee, even within one sentence.
+Preserve the logic of alternatives: an OR does not require both alternatives. Condition summaries may use concise equivalent wording.
+For each condition first find a concrete counterexample: could the candidate's quoted statement be true while this condition remains false?
+Return that counterexample when possible and mark the basis inferred or missing. Set counterexample=null only if the quoted reasoning rules it out.
+A conventional mechanism may be implemented with or without a safeguard. Its name cannot rule out implementations lacking that safeguard.
+A counterexample must remain consistent with ALL reliable candidate statements and their ordinary meaning. Do not contradict an explicit guarantee or invent a narrower meaning merely to reject it.
+Do not invent candidate behavior to refute a counterexample. Credit equivalent guarantees only when established by what the candidate actually says.
 basis=direct or equivalent requires candidate reasoning that actually establishes that condition. Equivalent means the same demonstrated guarantee,
 not a plausible implication of a related mechanism. If the candidate never states the decision or safeguard, use inferred or missing,
 even if it would be sensible for their approach. Never combine independent conditions under a single related quote to hide a missing part.
 Preserve each unresolved condition explicitly. Inferred, missing, contradicted or interviewer_only support cannot justify the selected level.
+Assess the answer actually demonstrated, not hypothetical unspoken knowledge. A lower anchor may describe a demonstrated mechanism with an omitted explanation.
+For such an omission inspect the complete reliable transcript and cite the demonstrated part; do not demand a quote explicitly admitting the omission.
+Prefer evidence references: use strings from the supplied citations catalogue in each condition's evidence array.
+Each ID refers to an exact candidate quotation. Do not rewrite, shorten with ellipses, or paraphrase those quotes.
+If no catalogue entry supports a condition, flag it or quote another reliable candidate span exactly. Never invent a reference.
 Use the supplied qualification_checks as targets too; technical familiarity cannot stand in for a self-report of particular experience.
 """
 
@@ -75,7 +89,7 @@ def reliable(turn):
             for key in ("uncertain", "unfinished", "continuation_incomplete", "superseded_by_continuation")
         )
         and metadata.get("completion_state") not in {"pending", "held", "incomplete"}
-        and metadata.get("conversation_kind") not in {"thinking", "repeat", "clarification"}
+        and metadata.get("conversation_kind") not in {"thinking", "repeat", "clarification", "introduction"}
     )
 
 
@@ -124,6 +138,24 @@ def rating_checks(plan, report):
     ]
 
 
+def audit_citations(report):
+    evidence = [e.model_dump() for a in report.assessments for e in a.evidence]
+    evidence.extend(
+        {
+            "turn_id": q.turn_id,
+            "quote": q.quote,
+            "supports": "Explicit qualification claim.",
+            "kind": "supporting",
+        }
+        for q in report.qualifications
+        if q.status == "self_reported"
+    )
+    return {
+        f"e{index}": {**item, "supports": "Proposed citation; verify against the full transcript."}
+        for index, item in enumerate(evidence)
+    }
+
+
 def audit_errors(audit, plan, report, turns):
     errors = list(audit.unsupported)
     if plan.rubric_version != 2:
@@ -142,10 +174,15 @@ def audit_errors(audit, plan, report, turns):
     if len(identities) != len(set(identities)) or set(identities) != set(targets):
         errors.append("Audit every assessed criterion and self-reported qualification exactly once.")
     by_id = {t["id"]: t for t in turns}
+    citations = audit_citations(report)
     for check in audit.checks:
         if check.description != targets.get((check.target, check.identity)):
             errors.append(f"Audit the exact published description for {check.identity}.")
         for condition in check.conditions:
+            if condition.counterexample is not None:
+                errors.append(
+                    f"{check.identity}: {condition.condition} is not established: {condition.counterexample} Choose the supported lower level or leave untested evidence unassessed."
+                )
             if condition.basis not in {"direct", "equivalent"}:
                 errors.append(
                     f"{check.identity}: {condition.condition} has only {condition.basis} support; choose the demonstrated level or leave untested evidence unassessed."
@@ -153,6 +190,11 @@ def audit_errors(audit, plan, report, turns):
             if not condition.evidence and condition.basis in {"direct", "equivalent"}:
                 errors.append(f"{check.identity}: cite candidate evidence for {condition.condition}.")
             for evidence in condition.evidence:
+                if isinstance(evidence, str):
+                    if evidence not in citations:
+                        errors.append(f"{check.identity}: unknown audit citation reference.")
+                        continue
+                    evidence = Evidence.model_validate(citations[evidence])
                 turn = by_id.get(evidence.turn_id)
                 if (
                     not turn
@@ -251,22 +293,42 @@ def insufficient_report(plan, reason):
 
 
 def audit_messages(plan, report, transcript):
+    checks = rating_checks(plan, report)
+    qualifications = [q.model_dump() for q in report.qualifications if q.status == "self_reported"]
+    if plan.rubric_version == 2:
+        # Keep the evaluator's interpretation out of the evidence presented to
+        # the auditor. Its narrative remains a claim to check, never a premise.
+        citations = audit_citations(report)
+        identities = {(e["turn_id"], e["quote"], e["kind"]): identity for identity, e in citations.items()}
+        for check in checks:
+            check["citation_ids"] = [
+                identities[e["turn_id"], e["quote"], e["kind"]] for e in check.pop("candidate_evidence")
+            ]
+        payload = {
+            "citations": citations,
+            "role": plan.role,
+            "level": plan.level,
+            "transcript": transcript,
+            "rating_checks": checks,
+            "qualification_checks": qualifications,
+            "claims_to_verify": {
+                "summary": report.summary,
+                "strengths": report.strengths,
+                "gaps": report.gaps,
+                "criteria": [{"id": a.competency_id, "claim": a.summary} for a in report.assessments],
+            },
+        }
+    else:
+        payload = {
+            "plan": plan.model_dump(),
+            "transcript": transcript,
+            "assessment": report.model_dump(),
+            "rating_checks": checks,
+            "qualification_checks": qualifications,
+        }
     return [
         {"role": "system", "content": AUDIT_POLICY + (NUMERIC_POLICY if plan.rubric_version == 2 else "")},
-        {
-            "role": "user",
-            "content": json.dumps(
-                {
-                    "plan": plan.model_dump(),
-                    "transcript": transcript,
-                    "assessment": report.model_dump(),
-                    "rating_checks": rating_checks(plan, report),
-                    "qualification_checks": [
-                        q.model_dump() for q in report.qualifications if q.status == "self_reported"
-                    ],
-                }
-            ),
-        },
+        {"role": "user", "content": json.dumps(payload)},
     ]
 
 
@@ -292,6 +354,7 @@ async def evaluate(models, attempt, turns):
         },
     ]
     report = None
+    audit_fallback = False
     for repair in range(2):
         if plan.rubric_version == 2:
             report = await models.structured(messages, NumericEvaluation, compact_schema=True)
@@ -299,9 +362,26 @@ async def evaluate(models, attempt, turns):
             report = await models.structured(messages, Evaluation)
         errors = validate_evidence(report, plan, turns)
         if not errors:
-            audit = await models.structured(
-                audit_messages(plan, report, transcript), EvidenceAudit, compact_schema=True
-            )
+            messages_to_audit = audit_messages(plan, report, transcript)
+            try:
+                audit = await models.structured(
+                    messages_to_audit,
+                    EvidenceAudit,
+                    compact_schema=True,
+                    provider="groq" if plan.rubric_version == 2 else "gemini",
+                )
+            except ProviderError as exc:
+                if plan.rubric_version != 2 or exc.code not in {
+                    "not_configured",
+                    "context_budget",
+                    "daily_quota",
+                    "minute_quota",
+                    "model_busy",
+                }:
+                    raise
+                log.info("evaluation_audit_fallback code=%s", exc.code)
+                audit_fallback = True
+                audit = await models.structured(messages_to_audit, EvidenceAudit, compact_schema=True)
             errors = audit_errors(audit, plan, report, turns)
         if not errors:
             break
@@ -313,9 +393,34 @@ async def evaluate(models, attempt, turns):
         messages.append(
             {
                 "role": "user",
-                "content": "Repair these evidence errors in the previous assessment. Do not invent evidence: "
-                + json.dumps(errors),
+                "content": "Repair these evidence errors without inventing evidence. Rejecting a high anchor does not make demonstrated partial knowledge untested. Preserve unaffected assessments. For each rejected criterion compare the lower published descriptions before selecting insufficient_evidence; use it only if none can fairly be assessed. A missing safeguard is not a demonstrated error. "
+                + json.dumps(
+                    {
+                        "errors": errors,
+                        "lower_anchors": [
+                            {
+                                "criterion_id": a.competency_id,
+                                "descriptions": {
+                                    level: getattr(
+                                        next(c for c in plan.competencies if c.id == a.competency_id), attr
+                                    )
+                                    for level, attr in enumerate(
+                                        ("below", "limited", "partial", "meets", "exceeds")
+                                    )
+                                    if isinstance(a.rating, int) and level < a.rating
+                                },
+                            }
+                            for a in report.assessments
+                        ]
+                        if plan.rubric_version == 2
+                        else [],
+                    }
+                ),
             }
+        )
+    if audit_fallback:
+        report.needs_review.append(
+            "Independent audit capacity was unavailable; the evaluation model audited its own claims. Review the cited evidence and ratings."
         )
     if attempt["finish_reason"] in ("abandoned", "connection_failed"):
         report.needs_review.append(

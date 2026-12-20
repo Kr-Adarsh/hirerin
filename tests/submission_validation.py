@@ -199,7 +199,9 @@ async def live(ledger, budget, persona):
         print(json.dumps({k: v for k, v in slot.items() if k not in {"models"}}, indent=2))
 
 
-async def replay(ledger, budget, name, *, observed=None, audit_only=None, http_cap=12):
+async def replay(
+    ledger, budget, name, *, observed=None, audit_only=None, http_cap=12, audit_provider="gemini"
+):
     directory = OUTPUT / name
     directory.mkdir(exist_ok=False)
     turns, expected = observed if observed is not None else controlled_cases()[name]
@@ -229,7 +231,10 @@ async def replay(ledger, budget, name, *, observed=None, audit_only=None, http_c
     async def response_hook(response):
         await response.aread()
         data = response.json()
-        result["http"].append({"status": response.status_code, "usage": data.get("usageMetadata", {})})
+        record = {"status": response.status_code, "usage": data.get("usageMetadata", data.get("usage", {}))}
+        if response.is_error and isinstance(data.get("error"), dict):
+            record["provider_error"] = {k: data["error"].get(k) for k in ("code", "type", "message")}
+        result["http"].append(record)
         save()
 
     models.client.event_hooks = {"request": [request_hook], "response": [response_hook]}
@@ -244,6 +249,7 @@ async def replay(ledger, budget, name, *, observed=None, audit_only=None, http_c
                 audit_messages(frozen, report, evaluation_transcript(turns)),
                 EvidenceAudit,
                 compact_schema=True,
+                provider=audit_provider,
             )
             result.update(audit=audit.model_dump(), audit_errors=audit_errors(audit, frozen, report, turns))
         else:

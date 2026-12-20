@@ -463,10 +463,11 @@ def test_required_question_time_pressure_does_not_bypass_unfinished_thought(clie
             "UPDATE attempts SET deadline=now()+interval '100 seconds' WHERE id=%s RETURNING id",
             (attempt["id"],),
         )
+        spoken_before = len(harness.tts)
         harness.feed(session, 4, True)
         harness.feed(session, 25)
         harness.held(session)
-        assert len(harness.calls) == 1 and len(harness.tts) == 1
+        assert len(harness.calls) == 1 and len(harness.tts) == spoken_before
         assert harness.calls[0]["state"]["required_question_id"] == "next-required"
 
 

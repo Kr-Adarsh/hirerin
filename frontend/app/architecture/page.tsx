@@ -134,9 +134,11 @@ export default function Architecture() {
             <article className="panel">
               <h3>The live interviewer</h3>
               <p>
-                The fast path asks, clarifies, probes or moves on. It is the
-                only speaker. Code enforces authorization, timing and
-                persistence; the model judges relevance and depth.
+                A short unscored welcome waits for readiness before questions;
+                the original clock continues. The fast path asks, clarifies,
+                probes or moves on. It is the only speaker. Code enforces
+                authorization, timing and persistence; the model judges
+                relevance and depth.
               </p>
             </article>
             <article className="panel">
@@ -152,13 +154,15 @@ export default function Architecture() {
               <h3>Independent final evaluation</h3>
               <p>
                 The evaluator rereads the full committed transcript against the
-                frozen rubric. Exact quotes are checked against candidate turns,
-                followed by a condition-level audit of the selected rating
-                descriptions and explicit qualifications. New rubrics use
-                ratings 0–4 with Python-owned weighted scoring. Missing evidence
-                stays unassessed: incomplete coverage has no final score. Legacy
-                reports keep their original labels. Model judgment can still
-                overinterpret an answer; human review remains necessary.
+                frozen rubric. For numeric rubrics, Gemini evaluates and the
+                existing Groq model audits independently. Exact quotes are
+                checked against candidate turns, followed by a condition-level
+                audit of the selected rating descriptions and explicit
+                qualifications. New rubrics use ratings 0–4 with Python-owned
+                weighted scoring. Missing evidence stays unassessed: incomplete
+                coverage has no final score. Legacy reports keep their original
+                labels. Model judgment can still overinterpret an answer; human
+                review remains necessary.
               </p>
             </article>
             <article className="panel">

@@ -8,7 +8,14 @@ import time
 import anyio
 from psycopg.types.json import Jsonb
 
-from backend.controller import INTRODUCTION, action_stream, live_context, question_progress
+from backend.controller import (
+    INTRODUCTION,
+    WELCOME_PREFIX,
+    action_stream,
+    live_context,
+    question_progress,
+    welcome_text,
+)
 from backend.db import Conflict, digest, now
 from backend.models import AnalysisInput, AnalysisResult, LiveAction, Plan, identifier
 from backend.providers import ProviderError
@@ -24,6 +31,7 @@ def technical_turn(turns):
             for t in reversed(turns)
             if t["speaker"] == "interviewer"
             and t["heard_text"]
+            and not t["metadata"].get("welcome")
             and (
                 t["metadata"].get("required_question_id")
                 or t["metadata"].get("action") not in {"wait", "clarify", "repeat"}
@@ -57,6 +65,8 @@ class VoiceSession:
         self.transition_lock = asyncio.Lock()
         self.finish_lock = asyncio.Lock()
         self.closed = False
+        self.welcoming = False
+        self.beginning = False
         self.turn = None
         self.phrases = {}
         self.current_action = None
@@ -157,6 +167,8 @@ class VoiceSession:
             )
             await self.metric("silence_audio_inactive", 1)
             return
+        if self.welcoming:
+            return
         limit = self.settings.silence_grace_seconds if self.quiet_stage else self.quiet_limit
         if time.monotonic() - self.quiet_since < limit:
             return
@@ -252,6 +264,8 @@ class VoiceSession:
             return
         if len(text) > self.settings.max_answer_chars:
             raise ProviderError("answer_too_long", "Please split this answer into shorter parts.")
+        if self.welcoming:
+            metadata = {**metadata, "conversation_kind": "introduction"}
         request_id = request_id or metadata.get("input_request_id")
         if request_id:
             existing = await self.store.one(
@@ -352,7 +366,7 @@ class VoiceSession:
                 or last_candidate["metadata"].get("uncertain")
                 or last_candidate["metadata"].get("unfinished")
                 or last_candidate["metadata"].get("conversation_kind")
-                in {"thinking", "repeat", "clarification"}
+                in {"thinking", "repeat", "clarification", "introduction"}
             ):
                 addressable = None
             no_response = list(
@@ -397,11 +411,16 @@ class VoiceSession:
                 "remaining_seconds": remaining,
                 "required_question_id": unanswered[0].id if unanswered else None,
                 "permitted_actions": [],
+                "welcoming": self.welcoming,
             }
             await self.metric("response_load_ms", (time.monotonic() - started) * 1000)
             graph_started = time.monotonic()
             state = await self.graph.ainvoke(state, {"configurable": {"thread_id": self.attempt_id}})
             await self.metric("response_graph_ms", (time.monotonic() - graph_started) * 1000)
+            if self.welcoming:
+                state["permitted_actions"] = [
+                    a for a in state["permitted_actions"] if a not in {"probe", "move_on"}
+                ]
             previous = next((t for t in reversed(turns) if t["speaker"] == "interviewer"), None)
             repeated = next(
                 (
@@ -439,7 +458,18 @@ class VoiceSession:
             required = unanswered[0] if unanswered else None
             fixed = None
             self.current_control = control
-            if control == "checkin":
+            if control == "welcome":
+                fixed = welcome_text(plan)
+                fixed_action = LiveAction(action="wait", objective_id=objective)
+            elif control == "begin":
+                replay = None
+                fixed = required.text.strip() if required else None
+                fixed_action = (
+                    LiveAction(action="ask", objective_id=objective, required_question_id=required.id)
+                    if required
+                    else None
+                )
+            elif control == "checkin":
                 fixed = "Would you like a little more time, or shall we move on?"
                 fixed_action = LiveAction(action="wait", objective_id=objective)
             elif control == "advance":
@@ -450,7 +480,7 @@ class VoiceSession:
                     if a not in {"probe", "wait", "listen", "repeat", "clarify"}
                 ]
             elif replay:
-                fixed = replay["text"].removeprefix(INTRODUCTION + " ")
+                fixed = replay["text"].removeprefix(INTRODUCTION + " ").removeprefix(WELCOME_PREFIX + " ")
                 fixed_action = LiveAction(
                     action=replay["metadata"].get("action", "ask"),
                     objective_id=objective,
@@ -460,6 +490,7 @@ class VoiceSession:
             elif (
                 required
                 and required.verbatim
+                and not self.welcoming
                 and not state["turn_completion_required"]
                 and (not turns or remaining <= sum(q.expected_seconds for q in unanswered))
             ):
@@ -665,6 +696,8 @@ class VoiceSession:
                             accumulated,
                             generation,
                             {
+                                "welcome": control == "welcome"
+                                or bool(replay and replay["metadata"].get("welcome")),
                                 "action": action.action,
                                 "objective_id": action.objective_id,
                                 "required_question_id": action.required_question_id,
@@ -675,11 +708,18 @@ class VoiceSession:
                         if not question:
                             return
                         self.turn = question
+                        if not question["metadata"].get("welcome") and action.action in {
+                            "ask",
+                            "probe",
+                            "move_on",
+                        }:
+                            self.welcoming = False
                         phrase_id = identifier()
                         self.phrases[phrase_id] = (question["id"], len(accumulated), generation)
                         await self.send(
                             {
                                 "type": "phrase",
+                                "phase": "welcome" if self.welcoming else "interview",
                                 "generation": generation,
                                 "turn_id": question["id"],
                                 "phrase_id": phrase_id,
@@ -750,6 +790,8 @@ class VoiceSession:
             log.error("voice_response_failed type=%s", type(exc).__name__)
             await self.error(ProviderError("response_failed"))
         finally:
+            if control == "begin":
+                self.beginning = False
             if self.response is asyncio.current_task():
                 self.response = None
 
@@ -959,6 +1001,12 @@ class VoiceSession:
                 raise Conflict("Could not start this interview.")
             turns = await self.store.transcript(attempt_id)
             technical = technical_turn(turns)
+            self.welcoming = not any(
+                t["speaker"] == "interviewer"
+                and not t["metadata"].get("welcome")
+                and t["metadata"].get("action") in {"ask", "probe", "move_on"}
+                for t in turns
+            ) and (not turns or any(t["metadata"].get("welcome") for t in turns))
             self.listening_target = technical["id"] if technical else None
             turns = [t for t in turns if not t["metadata"].get("superseded_by_continuation")]
             previous = turns[-1] if turns else None
@@ -971,8 +1019,8 @@ class VoiceSession:
                 previous
                 and previous["speaker"] == "interviewer"
                 and previous["metadata"].get("action") == "wait"
-                and previous["delivery"] == "delivered"
-                and attempt["response_state"] == "idle"
+                and (previous["delivery"] == "delivered" or previous["metadata"].get("welcome"))
+                and (attempt["response_state"] == "idle" or previous["metadata"].get("welcome"))
             )
             resume_listening = bool(
                 previous
@@ -1018,6 +1066,7 @@ class VoiceSession:
             await self.send(
                 {
                     "type": "ready",
+                    "phase": "welcome" if self.welcoming else "interview",
                     "generation": self.generation,
                     "deadline": attempt["deadline"].isoformat(),
                     "server_time": now().isoformat(),
@@ -1025,12 +1074,17 @@ class VoiceSession:
                     "state": "collecting" if resume_held else "waiting" if resume_wait else "listening",
                     "current_question": technical["heard_text"].removeprefix(INTRODUCTION + " ")
                     if technical
+                    else "When you are ready, say so or select Begin questions."
+                    if self.welcoming and turns
                     else "",
                     "recovered": bool(turns),
                 }
             )
             if not resume_wait and not resume_held and not resume_listening:
-                await self.launch_response(repeat=attempt["response_state"] == "idle")
+                if not turns:
+                    await self.launch_response(control="welcome")
+                else:
+                    await self.launch_response(repeat=attempt["response_state"] == "idle")
             while not self.closed:
                 incoming = await self.ws.receive()
                 if incoming["type"] == "websocket.disconnect":
@@ -1078,6 +1132,27 @@ class VoiceSession:
                         await self.acknowledge(message)
                     case "delivered":
                         await self.delivered(message)
+                    case "begin":
+                        if self.welcoming and not self.beginning:
+                            self.beginning = True
+                            await self.interrupt()
+                            self.silence_advancing = True
+                            try:
+                                async with asyncio.timeout(10):
+                                    await self.input.finish_pending()
+                            except (ProviderError, TimeoutError):
+                                self.beginning = False
+                                await self.error(
+                                    ProviderError(
+                                        "introduction_capture_failed",
+                                        "Your introduction could not be confirmed. Please try Begin questions again.",
+                                    )
+                                )
+                                continue
+                            finally:
+                                self.silence_advancing = False
+                            await self.interrupt()
+                            await self.launch_response(control="begin")
                     case "repeat" | "retry":
                         await self.interrupt()
                         await self.launch_response(repeat=message["type"] == "repeat")

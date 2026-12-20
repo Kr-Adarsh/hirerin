@@ -336,3 +336,46 @@ def test_compact_audit_schema_keeps_enums_and_local_condition_validation(client,
 
     client.portal.call(run)
     assert len(calls) == 2 and EvidenceAudit.model_json_schema() == original
+
+
+def test_groq_strict_schema_requires_defaulted_fields_and_nested_objects(client, monkeypatch):
+    seen = []
+
+    def response(request):
+        body = json.loads(request.content)
+        seen.append(body)
+        schema = body["response_format"]["json_schema"]["schema"]
+
+        def check(value):
+            if isinstance(value, dict):
+                if value.get("type") == "object" and "properties" in value:
+                    assert set(value["required"]) == set(value["properties"])
+                    assert value["additionalProperties"] is False
+                for child in value.values():
+                    check(child)
+            elif isinstance(value, list):
+                for child in value:
+                    check(child)
+
+        check(schema)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {"message": {"content": '{"unsupported": [], "checks": []}'}, "finish_reason": "stop"}
+                ]
+            },
+        )
+
+    model = adapter(client, monkeypatch, response)
+
+    async def run():
+        try:
+            return await model.structured(
+                [{"role": "user", "content": "Synthetic audit"}], EvidenceAudit, provider="groq"
+            )
+        finally:
+            await model.close()
+
+    report = client.portal.call(run)
+    assert report.unsupported == report.checks == [] and len(seen) == 1

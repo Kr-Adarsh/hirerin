@@ -96,6 +96,15 @@ def main():
                     events.append({"type": "state", "state": post_state, "generation": generation})
                 if stale_state is not None:
                     events.append({"type": "state", "state": stale_state, "generation": generation - 1})
+                    events.append(
+                        {
+                            "type": "phrase",
+                            "generation": generation - 1,
+                            "phase": "welcome",
+                            "question": "STALE_WELCOME_MUST_NOT_APPEAR",
+                            "text": "Old welcome",
+                        }
+                    )
                 for event in events:
                     ws.send(json.dumps(event))
 
@@ -214,6 +223,8 @@ def main():
         expect(status).to_have_text("Hirerin is speaking")
         expect(status).to_have_text("Take your time…")
         assert "repeat" in commands
+        expect(page.get_by_role("button", name="Begin questions", exact=True)).to_have_count(0)
+        expect(page.get_by_text("STALE_WELCOME_MUST_NOT_APPEAR", exact=True)).to_have_count(0)
         page.screenshot(path=str(output / "room-desktop.png"), full_page=True)
         page.set_viewport_size({"width": 390, "height": 844})
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")

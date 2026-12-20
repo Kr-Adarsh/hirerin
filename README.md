@@ -61,7 +61,7 @@ Migrations and LangGraph tables are applied under a lock on API startup. Restart
 
 1. Create a blank draft or choose the explicit backend example. Review criteria, five rating descriptions, weights and required questions. Optional Auto Configure accepts instructions and a text-based PDF, DOCX or TXT; a proposal fills a genuinely blank editable draft with an undo option. Existing drafts use selective review, and both generation and refinement preserve newer manual edits.
 2. Save, review, then publish that exact revision. The published interview is read-only; Duplicate creates a fresh draft with settings only. Existing attempts and reports keep their frozen rubric.
-3. Open the link in a separate browser context. Consent and check the microphone and speakers. Speak, pause, correct yourself and interrupt. Refresh reconnects the private attempt without repeating onboarding or resetting its clock; browsers that require an audio gesture show one Resume action. Unsaved speech may need continuing.
+3. Open the link in a separate browser context. Consent and check the microphone and speakers. Rin gives a short unscored welcome, then waits for spoken readiness or **Begin questions**; longer screens may offer a brief optional introduction. The original clock keeps running. Speak, pause, correct yourself and interrupt. Refresh reconnects the private attempt without repeating onboarding or resetting its clock; browsers that require an audio gesture show one Resume action. Unsaved speech may need continuing.
 4. Finish and open the recruiter's report. Inspect coverage, follow a quote, and record a separate human decision. Incomplete assessment has no final score; historical rubrics retain their original labels.
 
 ## Verify the implementation
@@ -72,6 +72,7 @@ Default tests are offline. They reset only the dedicated `hirerin_test` database
 .venv/bin/python -m pytest -q
 .venv/bin/ruff check backend tests
 npm run typecheck --prefix frontend
+node tests/voice_playback.cjs
 npm run build --prefix frontend
 .venv/bin/python -m tests.browser_smoke
 ```

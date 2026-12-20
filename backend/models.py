@@ -177,9 +177,18 @@ class Evaluation(Model):
 
 
 class ConditionEvidence(Model):
-    condition: str = Field(min_length=1, max_length=1000)
+    counterexample: str | None = Field(
+        description="A concrete way the candidate quote could be true while this condition is false; null only when the quote rules that out.",
+        min_length=1,
+        max_length=2000,
+    )
+    condition: str = Field(
+        min_length=1,
+        max_length=2000,
+        description="A mandatory condition of the published description; preserve the meaning and scope.",
+    )
     basis: Literal["direct", "equivalent", "inferred", "missing", "contradicted", "interviewer_only"]
-    evidence: list[Evidence] = Field(default_factory=list, max_length=12)
+    evidence: list[Evidence | str] = Field(default_factory=list, max_length=12)
 
 
 class AuditCheck(Model):

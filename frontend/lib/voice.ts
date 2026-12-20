@@ -330,6 +330,10 @@ export class VoiceClient {
           this.onEvent({ type: "state", state: next });
           return;
         }
+        case "phrase":
+          if (Number(event.generation) !== this.generation || this.blocked)
+            return;
+          break;
         case "audio":
           if (Number(event.generation) === this.generation && !this.blocked)
             this.play(
@@ -355,6 +359,10 @@ export class VoiceClient {
             const generation = this.generation;
             this.afterPlayback(null, () => {
               this.speaking = false;
+              // Playback timers can fire out of order. Confirm every heard phrase
+              // before delivery, which the server accepts only after its prefix.
+              for (const phrase_id of this.phraseEnds.keys())
+                this.send({ type: "played", generation, phrase_id });
               this.send({
                 type: "delivered",
                 generation,
