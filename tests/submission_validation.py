@@ -199,7 +199,7 @@ async def live(ledger, budget, persona):
         print(json.dumps({k: v for k, v in slot.items() if k not in {"models"}}, indent=2))
 
 
-async def replay(ledger, budget, name, *, observed=None, audit_only=None):
+async def replay(ledger, budget, name, *, observed=None, audit_only=None, http_cap=12):
     directory = OUTPUT / name
     directory.mkdir(exist_ok=False)
     turns, expected = observed if observed is not None else controlled_cases()[name]
@@ -221,7 +221,7 @@ async def replay(ledger, budget, name, *, observed=None, audit_only=None):
     models = RecordingModels(Settings(), store)
 
     async def request_hook(request):
-        if budget["evaluation_http"] >= 12:
+        if budget["evaluation_http"] >= http_cap:
             raise ProviderError("campaign_budget", "Standalone request cap reached.")
         budget["evaluation_http"] += 1
         ledger.save()

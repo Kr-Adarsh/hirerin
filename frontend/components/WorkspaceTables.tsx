@@ -10,6 +10,23 @@ export const statuses: Record<ResultRow["status"], string> = {
   failed: "Failed",
   not_started: "Not started",
 };
+export const assessmentLabels = [
+  "Strong",
+  "Prepared",
+  "Developing",
+  "Mixed evidence",
+  "Significant gaps",
+  "Needs review",
+  "Incomplete",
+] as const;
+const assessmentTone = (label: string) => {
+  if (label === "Strong" || label === "Prepared")
+    return styles.assessmentPositive;
+  if (label === "Incomplete" || label === "Needs review")
+    return styles.assessmentReview;
+  if (label === "Significant gaps") return styles.assessmentLow;
+  return styles.assessmentNeutral;
+};
 const decisions: Record<string, string> = {
   advance: "Advance",
   reject: "Reject",
@@ -53,6 +70,22 @@ export function ResultsTable({
         {rows.map((row) => {
           const name = row.candidate_name || `Candidate ${reference(row.id)}`;
           const when = row.ended_at || row.started_at || row.created_at;
+          const preserveStatusText =
+            row.status === "processing" ||
+            row.status === "failed" ||
+            row.status === "not_started" ||
+            row.status === "in_progress";
+          const primaryLabel = preserveStatusText
+            ? statuses[row.status] || row.status
+            : row.assessment_label;
+          const badgeClass = preserveStatusText
+            ? styles[row.status] || ""
+            : primaryLabel
+              ? assessmentTone(primaryLabel)
+              : styles[row.status] || "";
+          const legacyText = row.legacy_rating
+            ? row.legacy_rating.replaceAll("_", " ")
+            : "";
           return (
             <tr key={row.id}>
               <td className={styles.identityCell}>
@@ -87,33 +120,35 @@ export function ResultsTable({
                     : row.started_at
                       ? "Started"
                       : "Joined"}
+                  {!preserveStatusText &&
+                    row.assessment_label &&
+                    ` · ${statuses[row.status] || row.status}`}
                 </small>
               </td>
               <td className={styles.statusCell}>
-                <span
-                  className={`${styles.status} ${styles[row.status] || ""}`}
-                >
-                  {row.scoring
-                    ? row.scoring.complete
-                      ? `${row.scoring.final_score?.toFixed(1)} / 100`
-                      : "Assessment incomplete"
-                    : statuses[row.status] || row.status}
+                <span className={`${styles.status} ${badgeClass}`}>
+                  {primaryLabel ||
+                    (row.scoring
+                      ? row.scoring.complete
+                        ? `${row.scoring.final_score?.toFixed(1)} / 100`
+                        : "Assessment incomplete"
+                      : statuses[row.status] || row.status)}
                 </span>
                 {row.scoring && (
-                  <small>
-                    Coverage {row.scoring.coverage.toFixed(1)}%
-                    {row.scoring.critical_flags.length
-                      ? " · Critical review"
-                      : ""}
+                  <small>Coverage {row.scoring.coverage.toFixed(1)}%</small>
+                )}
+                {row.scoring && row.scoring.critical_flags.length > 0 && (
+                  <small className={styles.criticalFlag}>
+                    Critical requirement flagged
                   </small>
                 )}
                 {!row.scoring && row.legacy_rating && (
                   <small>
-                    {row.legacy_rating.replaceAll("_", " ")} · Legacy rubric
+                    {primaryLabel &&
+                    primaryLabel.toLowerCase() === legacyText.toLowerCase()
+                      ? "Legacy rubric"
+                      : `${legacyText} · Legacy rubric`}
                   </small>
-                )}
-                {row.key_finding && (
-                  <small>{row.key_finding.slice(0, 140)}</small>
                 )}
               </td>
               <td className={styles.decisionCell}>

@@ -41,12 +41,10 @@ def main():
         plan.update(role="Browser smoke · AI Engineer", level="Junior", duration_seconds=300)
         pending = []
         page.route("**/api/setup/suggest", lambda route: pending.append(route))
-        auto = page.locator("details.panel.advanced").filter(
-            has_text="Review a proposal before changing your draft"
-        )
+        auto = page.locator("details.panel.advanced").filter(has_text="Auto Configure")
         auto.locator("summary").first.click()
         page.get_by_label("Recruiter instructions").fill("Propose a five-minute junior AI engineer screen.")
-        page.get_by_role("button", name="Suggest a plan", exact=True).click()
+        page.get_by_role("button", name="Generate draft", exact=True).click()
         page.get_by_label("Role", exact=True).fill("Manual edit during generation")
         assert pending
         first = pending.pop()
@@ -94,10 +92,10 @@ def main():
         expect(page.get_by_role("button", name="Save draft", exact=True)).to_be_disabled()
         competency.locator("summary").click()
         expectation.fill(original)
-        page.get_by_role("button", name="Add competency", exact=False).click()
+        page.get_by_role("button", name="Add criterion", exact=False).click()
         added = page.locator("details.competency-editor").last
         assert added.evaluate("element => element.open")
-        added.get_by_role("button", name="Remove competency").click()
+        added.get_by_role("button", name="Remove criterion").click()
         assert page.get_by_role("button", name="Save draft before publishing").is_disabled()
         page.get_by_role("button", name="Save draft", exact=True).click()
         page.get_by_role("status").filter(has_text="Draft saved").wait_for()

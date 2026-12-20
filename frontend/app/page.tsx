@@ -44,10 +44,10 @@ export default function Home() {
               <span className={styles.stepNumber}>1</span>
               <h3>Set the bar</h3>
               <p>
-                Pick the role, level and time cap. Edit the competencies and say
-                what below, meeting and exceeding the bar looks like. The plan
-                is frozen when you publish, so every candidate is judged against
-                the same criteria.
+                Pick the role, level and time cap. Edit the evaluation criteria
+                and say what below, meeting and exceeding the bar looks like.
+                The plan is frozen when you publish, so every candidate is
+                judged against the same criteria.
               </p>
               <div className={`panel ${styles.miniPanel}`}>
                 <div>

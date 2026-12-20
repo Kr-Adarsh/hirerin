@@ -2,28 +2,52 @@
 
 import Link from "next/link";
 import { useState } from "react";
+import {
+  SAMPLE_EXCHANGE_TURNS,
+  formatElapsedTimestamp,
+} from "@/lib/sample-exchange";
 import styles from "./public.module.css";
 
-const slices = [
+type Slice =
+  | { kind: "interviewer"; bars: number; label: string; turnId?: never }
+  | { kind: "silence"; bars: number; label?: never; turnId?: never }
+  | { kind: "candidate"; bars: number; label: string; turnId: "a1" | "a2" };
+
+const slices: Slice[] = [
   { kind: "interviewer", bars: 34, label: "Question" },
   { kind: "silence", bars: 4 },
-  { kind: "candidate", bars: 18, label: "Answer", turn: "earlier" },
+  { kind: "candidate", bars: 18, label: "Answer", turnId: "a1" },
   { kind: "silence", bars: 3 },
-  { kind: "interviewer", bars: 14, label: "Follow-up", interrupted: true },
-  { kind: "candidate", bars: 28, label: "Correction", turn: "correction" },
+  { kind: "interviewer", bars: 22, label: "Follow-up" },
+  { kind: "candidate", bars: 28, label: "Correction", turnId: "a2" },
   { kind: "silence", bars: 3 },
   { kind: "interviewer", bars: 32, label: "Next question" },
-  { kind: "silence", bars: 2 },
-  { kind: "candidate", bars: 14 },
   { kind: "silence", bars: 25 },
 ];
 
+const HIGHLIGHT_PHRASE = "enforce a unique order key in the database";
+
+const [, earlierTurn, , correctionTurn] = SAMPLE_EXCHANGE_TURNS;
+
+function renderTurnText(turnId: string, text: string) {
+  if (turnId !== "a2") return text;
+  const index = text.indexOf(HIGHLIGHT_PHRASE);
+  if (index === -1) return text;
+  return (
+    <>
+      {text.slice(0, index)}
+      <span className="hl">{HIGHLIGHT_PHRASE}</span>
+      {text.slice(index + HIGHLIGHT_PHRASE.length)}
+    </>
+  );
+}
+
 export function InterviewSample() {
   const [selected, setSelected] = useState<string | null>(null);
-  function reveal(turn: string) {
-    setSelected(turn);
+  function reveal(turnId: string) {
+    setSelected(turnId);
     document
-      .getElementById(`sample-${turn}`)
+      .getElementById(`sample-${turnId}`)
       ?.scrollIntoView({ block: "nearest" });
   }
   return (
@@ -53,10 +77,10 @@ export function InterviewSample() {
       <div
         className={styles.ribbon}
         role="group"
-        aria-label="Synthetic conversation timeline. Select an answer to see its evidence."
+        aria-label="Illustrative exchange waveform, not recorded audio"
       >
         {slices.map((slice, index) => {
-          const className = `${styles.segment} ${slice.kind === "candidate" ? styles.candidateSegment : ""} ${slice.turn === "correction" ? styles.highlightedSegment : ""}`;
+          const className = `${styles.segment} ${slice.kind === "candidate" ? styles.candidateSegment : ""} ${slice.turnId === "a2" ? styles.highlightedSegment : ""}`;
           const contents = (
             <>
               {Array.from({ length: slice.bars }, (_, bar) => {
@@ -79,22 +103,20 @@ export function InterviewSample() {
                   />
                 );
               })}
-              {slice.interrupted && (
-                <span className={styles.segmentTop}>Interrupted</span>
-              )}
               {slice.label && (
                 <span className={styles.segmentLabel}>{slice.label}</span>
               )}
             </>
           );
-          return slice.turn ? (
+          return slice.turnId ? (
             <button
               key={index}
+              type="button"
               className={className}
               style={{ flex: slice.bars }}
               aria-label={`Show candidate ${slice.label.toLowerCase()}`}
-              aria-pressed={selected === slice.turn}
-              onClick={() => reveal(slice.turn!)}
+              aria-pressed={selected === slice.turnId}
+              onClick={() => reveal(slice.turnId)}
             >
               {contents}
             </button>
@@ -113,54 +135,21 @@ export function InterviewSample() {
       <div className={styles.sampleGrid}>
         <section aria-labelledby="sample-conversation">
           <h3 id="sample-conversation">What was said</h3>
-          <div className={styles.turn}>
-            <time>0:00</time>
-            <div>
-              <p className={styles.who}>Interviewer</p>
-              <p>
-                A checkout request times out. How would you prevent a retry from
-                charging the customer twice?
-              </p>
+          {SAMPLE_EXCHANGE_TURNS.map((turn) => (
+            <div
+              key={turn.id}
+              id={`sample-${turn.id}`}
+              className={`${styles.turn} ${selected === turn.id ? styles.turnSelected : ""}`}
+            >
+              <time>{formatElapsedTimestamp(turn.elapsed_ms)}</time>
+              <div>
+                <p className={styles.who}>
+                  {turn.speaker === "interviewer" ? "Interviewer" : "Candidate"}
+                </p>
+                <p>{renderTurnText(turn.id, turn.text)}</p>
+              </div>
             </div>
-          </div>
-          <div
-            id="sample-earlier"
-            className={`${styles.turn} ${selected === "earlier" ? styles.turnSelected : ""}`}
-          >
-            <time>0:12</time>
-            <div>
-              <p className={styles.who}>Candidate</p>
-              <p>I’d check whether the order exists before charging.</p>
-            </div>
-          </div>
-          <div className={styles.turn}>
-            <time>0:21</time>
-            <div>
-              <p className={styles.who}>
-                Interviewer{" "}
-                <span className={styles.interrupted}>Interrupted at 0:26</span>
-              </p>
-              <p>
-                Suppose two requests both finish that check before either wr…
-              </p>
-            </div>
-          </div>
-          <div
-            id="sample-correction"
-            className={`${styles.turn} ${selected === "correction" ? styles.turnSelected : ""}`}
-          >
-            <time>0:27</time>
-            <div>
-              <p className={styles.who}>Candidate</p>
-              <p>
-                Wait, that check alone isn’t enough. I’d{" "}
-                <span className="hl">
-                  enforce a unique order key in the database
-                </span>
-                .
-              </p>
-            </div>
-          </div>
+          ))}
         </section>
         <section aria-labelledby="sample-assessment">
           <h3 id="sample-assessment">What the report says</h3>
@@ -173,27 +162,28 @@ export function InterviewSample() {
             </p>
             <div className={styles.excerpts}>
               <button
+                type="button"
                 className={styles.excerpt}
-                aria-pressed={selected === "earlier"}
-                onClick={() => reveal("earlier")}
+                aria-pressed={selected === earlierTurn.id}
+                onClick={() => reveal(earlierTurn.id)}
               >
                 <span>
-                  <span className={styles.earlier}>Earlier</span> “I’d check
-                  whether the order exists…”
+                  <span className={styles.earlier}>Earlier</span>{" "}
+                  {`“${earlierTurn.text}”`}
                 </span>
-                <time>0:12</time>
+                <time>{formatElapsedTimestamp(earlierTurn.elapsed_ms)}</time>
               </button>
               <button
+                type="button"
                 className={styles.excerpt}
-                aria-pressed={selected === "correction"}
-                onClick={() => reveal("correction")}
+                aria-pressed={selected === correctionTurn.id}
+                onClick={() => reveal(correctionTurn.id)}
               >
                 <span>
-                  <span className={styles.supports}>Supports</span> “
-                  <span className="hl">…unique order key in the database.</span>
-                  ”
+                  <span className={styles.supports}>Supports</span> “I&apos;d{" "}
+                  <span className="hl">{HIGHLIGHT_PHRASE}</span>.”
                 </span>
-                <time>0:27</time>
+                <time>{formatElapsedTimestamp(correctionTurn.elapsed_ms)}</time>
               </button>
             </div>
             <div className={styles.coverage}>
@@ -210,8 +200,8 @@ export function InterviewSample() {
       </div>
       <span className="subtle" role="status">
         {selected
-          ? `Showing the ${selected === "earlier" ? "earlier answer" : "candidate’s correction"} in context.`
-          : "Select an excerpt to see the original answer in context."}
+          ? `Showing the ${selected === "a1" ? "earlier answer" : "candidate’s correction"} in context.`
+          : "Select an answer or excerpt to see it in context."}
       </span>
     </div>
   );

@@ -1,5 +1,19 @@
 type VoiceEvent = { type: string; [key: string]: unknown };
 type InputState = "collecting" | "waiting" | "listening";
+export type VoicePrepareErrorCode =
+  | "insecure_context"
+  | "permission_denied"
+  | "no_microphone"
+  | "gesture_required";
+
+export class VoicePrepareError extends Error {
+  code: VoicePrepareErrorCode;
+  constructor(code: VoicePrepareErrorCode, message: string) {
+    super(message);
+    this.name = "VoicePrepareError";
+    this.code = code;
+  }
+}
 
 const INPUT_STATES = new Set<InputState>([
   "collecting",
@@ -17,6 +31,8 @@ export class VoiceClient {
   context: AudioContext | null = null;
   stream: MediaStream | null = null;
   recorder: AudioWorkletNode | null = null;
+  source: MediaStreamAudioSourceNode | null = null;
+  silentGain: GainNode | null = null;
   socket: WebSocket | null = null;
   muted = false;
   closed = false;
@@ -26,6 +42,8 @@ export class VoiceClient {
   nextAudio = 0;
   phraseEnds = new Map<string, number>();
   timers = new Set<ReturnType<typeof setTimeout>>();
+  retryTimer: ReturnType<typeof setTimeout> | null = null;
+  preparePromise: Promise<void> | null = null;
   blocked = false;
   speaking = false;
   inputState: InputState = "listening";
@@ -45,15 +63,76 @@ export class VoiceClient {
     this.onEvent = onEvent;
     this.onLevel = onLevel;
   }
+  private closeContext(context: AudioContext | null) {
+    if (!context || context.state === "closed") return;
+    void context.close().catch(() => {});
+  }
+  private clearRetryTimer() {
+    if (this.retryTimer !== null) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+  }
+  private detachSocket() {
+    const existing = this.socket;
+    this.socket = null;
+    if (!existing) return;
+    existing.onopen = null;
+    existing.onmessage = null;
+    existing.onclose = null;
+    existing.onerror = null;
+    try {
+      existing.close();
+    } catch {}
+  }
   async prepare() {
+    if (this.closed) return;
+    if (this.preparePromise) return this.preparePromise;
+    if (
+      this.context &&
+      this.context.state === "running" &&
+      this.stream &&
+      this.recorder
+    ) {
+      return;
+    }
+    this.preparePromise = this._prepare().finally(() => {
+      this.preparePromise = null;
+    });
+    return this.preparePromise;
+  }
+  private async _prepare() {
     if (!navigator.mediaDevices?.getUserMedia)
-      throw new Error(
+      throw new VoicePrepareError(
+        "insecure_context",
         "Microphone access requires HTTPS or localhost. Open the secure interview link.",
       );
-    this.context = new AudioContext();
-    await this.context.resume();
+    let context: AudioContext | null = null;
+    let stream: MediaStream | null = null;
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({
+      context = new AudioContext();
+      this.context = context;
+      if (this.closed) {
+        this.closeContext(context);
+        return;
+      }
+      if (context.state === "suspended") {
+        await Promise.race([
+          context.resume().catch(() => {}),
+          new Promise<void>((resolve) => setTimeout(resolve, 250)),
+        ]);
+      }
+      if (this.closed) {
+        this.closeContext(context);
+        return;
+      }
+      if (context.state === "suspended" || context.state === "closed") {
+        throw new VoicePrepareError(
+          "gesture_required",
+          "Browser audio playback requires a click before reconnecting.",
+        );
+      }
+      stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           channelCount: 1,
           echoCancellation: true,
@@ -62,29 +141,42 @@ export class VoiceClient {
         },
       });
       if (this.closed) {
-        this.stream.getTracks().forEach((t) => t.stop());
+        stream.getTracks().forEach((t) => t.stop());
+        this.closeContext(context);
         return;
       }
-      await this.context.audioWorklet.addModule("/pcm-worklet.js");
-      this.recorder = new AudioWorkletNode(this.context, "hirerin-pcm");
-      this.recorder.port.onmessage = ({ data }: { data: Float32Array }) =>
+      this.stream = stream;
+      await context.audioWorklet.addModule("/pcm-worklet.js");
+      if (this.closed) {
+        stream.getTracks().forEach((t) => t.stop());
+        this.closeContext(context);
+        return;
+      }
+      const recorder = new AudioWorkletNode(context, "hirerin-pcm");
+      recorder.port.onmessage = ({ data }: { data: Float32Array }) =>
         this.frame(data);
-      const source = this.context.createMediaStreamSource(this.stream),
-        silent = this.context.createGain();
+      const source = context.createMediaStreamSource(stream);
+      const silent = context.createGain();
       silent.gain.value = 0;
-      source
-        .connect(this.recorder)
-        .connect(silent)
-        .connect(this.context.destination);
+      source.connect(recorder).connect(silent).connect(context.destination);
+      this.recorder = recorder;
+      this.source = source;
+      this.silentGain = silent;
     } catch (e) {
+      stream?.getTracks().forEach((t) => t.stop());
+      this.closeContext(context);
       this.dispose();
-      if ((e as DOMException).name === "NotAllowedError")
-        throw new Error(
-          "Microphone permission was denied. Allow microphone access in your browser’s site settings, then check again.",
+      if (e instanceof VoicePrepareError) throw e;
+      const name = (e as DOMException)?.name;
+      if (name === "NotAllowedError" || name === "SecurityError")
+        throw new VoicePrepareError(
+          "permission_denied",
+          "Microphone permission was denied. Allow microphone access in your browser’s site settings, then try again.",
         );
-      if ((e as DOMException).name === "NotFoundError")
-        throw new Error(
-          "No microphone was found. Connect one and check again.",
+      if (name === "NotFoundError" || name === "DevicesNotFoundError")
+        throw new VoicePrepareError(
+          "no_microphone",
+          "No microphone was found. Connect one and try again.",
         );
       throw e;
     }
@@ -114,7 +206,13 @@ export class VoiceClient {
     for (const value of samples) energy += value * value;
     const rms = Math.sqrt(energy / samples.length);
     if (!this.active) this.onLevel(Math.min(1, rms * 8));
-    if (!this.active || this.socket?.readyState !== WebSocket.OPEN) return;
+    if (
+      !this.active ||
+      this.socket?.readyState !== WebSocket.OPEN ||
+      this.context?.state === "suspended" ||
+      this.context?.state === "closed"
+    )
+      return;
     if (this.socket.bufferedAmount > 64000) {
       this.onEvent({
         type: "error",
@@ -172,6 +270,9 @@ export class VoiceClient {
   }
   connect(share: string) {
     if (this.closed) return;
+    this.clearRetryTimer();
+    this.detachSocket();
+    this.active = false;
     this.inputState = "listening";
     this.onEvent({
       type: "state",
@@ -183,6 +284,9 @@ export class VoiceClient {
     );
     url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
     const socket = (this.socket = new WebSocket(url));
+    let socketErrorCode: string | null = null;
+    let socketErrorMessage = "";
+    let socketErrorRetryable = false;
     socket.onmessage = ({ data }) => {
       if (this.socket !== socket || this.closed) return;
       let event: VoiceEvent;
@@ -271,33 +375,91 @@ export class VoiceClient {
           this.dispose();
           break;
         case "error":
+          socketErrorCode = typeof event.code === "string" ? event.code : null;
+          socketErrorMessage =
+            typeof event.message === "string" ? event.message : "";
+          socketErrorRetryable = event.retryable === true;
           if (event.code === "connection_conflict") {
             this.active = false;
-            this.closed = true;
-            this.dispose();
+            this.flush();
+            if (socketErrorRetryable && this.retries < 8) {
+              this.onEvent({
+                ...event,
+                message: "Another connection may still be closing; retrying...",
+                retrying: true,
+              });
+              return;
+            }
+            if (!socketErrorRetryable) {
+              this.closed = true;
+              this.dispose();
+              this.onEvent({ ...event, exhausted: true });
+            }
+            return;
           }
           break;
       }
       this.onEvent(event);
     };
-    socket.onclose = () => {
+    socket.onclose = (closeEvent) => {
       if (this.socket !== socket || this.closed) return;
+      this.socket = null;
       this.active = false;
       this.flush();
-      if (this.retries >= 8) {
+      if (closeEvent.code === 1008 && !socketErrorRetryable) {
+        this.closed = true;
+        this.dispose();
         this.onEvent({
           type: "error",
+          code: socketErrorCode || "policy_close",
+          retryable: false,
+          exhausted: true,
           message:
-            "Could not reconnect. Refresh this page to resume your saved interview.",
+            socketErrorMessage ||
+            "Your interview connection could not be verified. Choose Resume interview to try again.",
         });
-        this.dispose();
         return;
       }
-      this.onEvent({ type: "state", state: "reconnecting" });
+      if (this.retries >= 8) {
+        this.closed = true;
+        this.dispose();
+        this.onEvent({
+          type: "error",
+          code:
+            socketErrorCode === "connection_conflict"
+              ? "connection_conflict_exhausted"
+              : "reconnect_exhausted",
+          retryable: false,
+          exhausted: true,
+          message:
+            socketErrorCode === "connection_conflict"
+              ? "Another connection may still be open. Close any other tab, then choose Resume interview."
+              : "Could not reconnect automatically. Choose Resume interview to try again.",
+        });
+        return;
+      }
+      this.onEvent({
+        type: "state",
+        state: "reconnecting",
+        reason:
+          socketErrorCode === "connection_conflict"
+            ? "connection_conflict"
+            : undefined,
+      });
       const wait = Math.min(8000, 500 * 2 ** this.retries++);
-      this.schedule(() => this.connect(share), wait + Math.random() * 250);
+      this.clearRetryTimer();
+      const timer = setTimeout(
+        () => {
+          if (this.retryTimer === timer) this.retryTimer = null;
+          if (!this.closed) this.connect(share);
+        },
+        wait + Math.random() * 250,
+      );
+      this.retryTimer = timer;
     };
-    socket.onerror = () => socket.close();
+    socket.onerror = () => {
+      if (this.socket === socket) socket.close();
+    };
   }
   play(encoded: string, phraseId: string, sampleRate = 16000) {
     if (!this.context) return;
@@ -368,7 +530,13 @@ export class VoiceClient {
       : this.nextAudio;
     const generation = this.generation;
     const wait = () => {
-      if (this.closed || generation !== this.generation || this.blocked) return;
+      if (
+        this.closed ||
+        generation !== this.generation ||
+        this.blocked ||
+        context.state === "closed"
+      )
+        return;
       if (context.currentTime < end || context.state !== "running") {
         this.schedule(wait, 30);
         return;
@@ -413,10 +581,25 @@ export class VoiceClient {
   dispose() {
     this.closed = true;
     this.active = false;
+    this.clearRetryTimer();
     this.flush();
-    this.recorder?.disconnect();
+    try {
+      this.recorder?.disconnect();
+    } catch {}
+    this.recorder = null;
+    try {
+      this.source?.disconnect();
+    } catch {}
+    this.source = null;
+    try {
+      this.silentGain?.disconnect();
+    } catch {}
+    this.silentGain = null;
     this.stream?.getTracks().forEach((t) => t.stop());
-    this.socket?.close();
-    void this.context?.close();
+    this.stream = null;
+    this.detachSocket();
+    const context = this.context;
+    this.context = null;
+    this.closeContext(context);
   }
 }

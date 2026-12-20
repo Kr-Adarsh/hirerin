@@ -266,16 +266,16 @@
   border-bottom: 1px solid var(--line);
 }
 .table th:first-child {
-  width: 25%;
+  width: 22%;
 }
 .table th:nth-child(2) {
-  width: 23%;
+  width: 20%;
 }
 .table th:nth-child(3) {
-  width: 17%;
+  width: 16%;
 }
 .table th:nth-child(4) {
-  width: 12%;
+  width: 19%;
 }
 .table th:nth-child(5) {
   width: 11%;
@@ -350,6 +350,26 @@
 }
 .not_started {
   background: var(--sunken);
+}
+.assessmentPositive {
+  background: var(--pine-tint);
+  color: var(--pine-ink);
+}
+.assessmentNeutral {
+  background: var(--sunken);
+  color: var(--ink);
+}
+.assessmentReview {
+  background: var(--amber-tint);
+  color: var(--amber);
+}
+.assessmentLow {
+  background: var(--coral-tint);
+  color: var(--coral);
+}
+.criticalFlag {
+  color: var(--amber);
+  font-weight: 500;
 }
 .decision,
 .undecided {
@@ -582,7 +602,7 @@
     min-width: 100%;
   }
   .filter {
-    flex: 1;
+    flex: 1 1 140px;
     min-width: 0;
   }
   .table,

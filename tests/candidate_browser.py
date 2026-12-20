@@ -219,9 +219,8 @@ def main():
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
         page.screenshot(path=str(output / "room-mobile.png"), full_page=True)
         page.reload()
-        expect(page.get_by_role("heading", name="Continue your interview?")).to_be_visible()
-        equipment()
-        page.get_by_role("button", name="Resume interview", exact=True).click()
+        expect(page.get_by_label("Your name", exact=True)).to_have_count(0)
+        expect(page.get_by_role("button", name="Check microphone")).to_have_count(0)
         expect(status).to_have_text("Take your time…")
         page.get_by_role("button", name="Repeat question").click()
         expect(

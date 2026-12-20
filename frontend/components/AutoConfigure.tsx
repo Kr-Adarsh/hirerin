@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { api, csrfToken } from "@/lib/api";
-import type { Plan } from "@/lib/types";
+import type { Competency, Plan } from "@/lib/types";
 
 type Preview = {
   plan: Plan;
@@ -9,6 +9,15 @@ type Preview = {
   assumptions: string[];
   changes: string[];
 };
+
+type UndoSnapshot = {
+  previous: Plan;
+  appliedSignature: string;
+};
+
+const DEFAULT_DIFFICULTY = "Match the stated level";
+const DEFAULT_TONE = "Calm, direct and attentive";
+
 const groups = {
   scene: {
     label: "Role, level and context",
@@ -30,8 +39,82 @@ const groups = {
     keys: ["difficulty", "tone", "follow_up_depth", "guidance"],
   },
 } as const;
+
 type Group = keyof typeof groups;
 const signature = (plan: Plan) => JSON.stringify(plan);
+
+function isBlankDraft(plan: Plan): boolean {
+  const role = plan.role.trim();
+  return (
+    (role === "" || role === "Untitled interview") &&
+    plan.level === "Junior" &&
+    plan.duration_seconds === 300 &&
+    plan.language === "en" &&
+    plan.follow_up_depth === 3 &&
+    plan.difficulty === DEFAULT_DIFFICULTY &&
+    plan.tone === DEFAULT_TONE &&
+    plan.competencies.length === 0 &&
+    plan.questions.length === 0 &&
+    plan.qualifications.length === 0 &&
+    plan.context.trim() === "" &&
+    plan.guidance.trim() === ""
+  );
+}
+
+const stripPriority = (c: Competency) => ({
+  id: c.id,
+  name: c.name,
+  expectation: c.expectation,
+  below: c.below,
+  limited: c.limited ?? "",
+  partial: c.partial ?? "",
+  meets: c.meets,
+  exceeds: c.exceeds,
+});
+
+const pickPriority = (c: Competency) => ({
+  id: c.id,
+  weight: c.weight,
+  critical: Boolean(c.critical),
+  rationale: c.rationale ?? "",
+});
+
+function groupChanged(group: Group, current: Plan, proposed: Plan): boolean {
+  if (group === "criteria") {
+    return (
+      JSON.stringify(current.competencies.map(stripPriority)) !==
+      JSON.stringify(proposed.competencies.map(stripPriority))
+    );
+  }
+  if (group === "priorities") {
+    return (
+      JSON.stringify(current.competencies.map(pickPriority)) !==
+      JSON.stringify(proposed.competencies.map(pickPriority))
+    );
+  }
+  return groups[group].keys.some(
+    (key) => JSON.stringify(current[key]) !== JSON.stringify(proposed[key]),
+  );
+}
+
+function groupSummary(group: Group, proposed: Plan): string {
+  switch (group) {
+    case "scene":
+      return `${proposed.role} · ${proposed.level}`;
+    case "criteria":
+      return `${proposed.competencies.length} ${proposed.competencies.length === 1 ? "criterion" : "criteria"}`;
+    case "priorities":
+      return `${proposed.competencies.length} ${proposed.competencies.length === 1 ? "weight" : "weights"}`;
+    case "questions":
+      return `${proposed.questions.length} ${proposed.questions.length === 1 ? "item" : "items"}`;
+    case "qualifications":
+      return `${proposed.qualifications.length} ${proposed.qualifications.length === 1 ? "item" : "items"}`;
+    case "time":
+      return `${Number((proposed.duration_seconds / 60).toFixed(2))} min (${proposed.duration_seconds}s)`;
+    case "style":
+      return `Depth ${proposed.follow_up_depth}${proposed.guidance ? " · guidance" : ""}`;
+  }
+}
 
 export function AutoConfigure({
   plan,
@@ -47,22 +130,28 @@ export function AutoConfigure({
   const [description, setDescription] = useState("");
   const [job, setJob] = useState("");
   const [fileName, setFileName] = useState("");
-  const [instruction, setInstruction] = useState("");
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [applying, setApplying] = useState(false);
+  const [activeAction, setActiveAction] = useState<
+    "generate" | "refine" | null
+  >(null);
   const [error, setError] = useState("");
   const [preview, setPreview] = useState<Preview | null>(null);
   const [base, setBase] = useState("");
   const [selected, setSelected] = useState<Group[]>([]);
+  const [undo, setUndo] = useState<UndoSnapshot | null>(null);
+
   const current = useRef(plan);
   const latestPreview = useRef(preview);
   current.current = plan;
   latestPreview.current = preview;
+
   const sequence = useRef(0);
   const controller = useRef<AbortController | null>(null);
   const upload = useRef<AbortController | null>(null);
   const alive = useRef(true);
+
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -72,24 +161,31 @@ export function AutoConfigure({
       upload.current?.abort();
     };
   }, []);
+
+  const isBlank = isBlankDraft(plan);
   const stale = !!preview && signature(plan) !== base;
+  const undoEdited = !!undo && signature(plan) !== undo.appliedSignature;
 
   function clear() {
     sequence.current++;
     controller.current?.abort();
+    controller.current = null;
     upload.current?.abort();
+    upload.current = null;
     setDescription("");
     setJob("");
     setFileName("");
-    setInstruction("");
     setPreview(null);
     setBase("");
     setSelected([]);
+    setUndo(null);
     setError("");
     setBusy(false);
     setUploading(false);
     setApplying(false);
+    setActiveAction(null);
   }
+
   async function attach(file: File, input: HTMLInputElement) {
     upload.current?.abort();
     const request = new AbortController();
@@ -121,7 +217,12 @@ export function AutoConfigure({
             ? data.detail
             : "This file could not be read. Paste its text in Recruiter instructions instead.",
         );
-      if (!alive.current || upload.current !== request) return;
+      if (
+        !alive.current ||
+        upload.current !== request ||
+        request.signal.aborted
+      )
+        return;
       setJob(typeof data.text === "string" ? data.text : "");
       setFileName(file.name);
     } catch (e) {
@@ -136,21 +237,34 @@ export function AutoConfigure({
       if (alive.current && upload.current === request) setUploading(false);
     }
   }
+
   async function generate(refine = false) {
-    const issue = validateDraft();
-    if (issue) {
-      setError(issue);
-      return;
+    const snapshot = structuredClone(current.current);
+    const blank = isBlankDraft(snapshot);
+    if (refine && blank) return;
+    if (!blank) {
+      const issue = validateDraft();
+      if (issue) {
+        setError(issue);
+        return;
+      }
     }
+
     controller.current?.abort();
     const request = new AbortController();
     controller.current = request;
     const id = ++sequence.current;
-    const snapshot = structuredClone(current.current);
     const captured = signature(snapshot);
-    const source = refine && preview && !stale ? preview.plan : snapshot;
     const priorPreview = latestPreview.current;
+    const requestCurrent =
+      blank && !snapshot.role.trim()
+        ? { ...snapshot, role: "Untitled interview" }
+        : snapshot;
+    const source =
+      refine && priorPreview && !stale ? priorPreview.plan : requestCurrent;
+
     setBusy(true);
+    setActiveAction(refine ? "refine" : "generate");
     setError("");
     try {
       const result = await api<
@@ -159,7 +273,7 @@ export function AutoConfigure({
         "/setup/suggest",
         "POST",
         {
-          description: refine ? instruction : description,
+          description,
           job_description: refine ? "" : job,
           current: source,
           refine,
@@ -168,7 +282,13 @@ export function AutoConfigure({
         undefined,
         request.signal,
       );
-      if (!alive.current || sequence.current !== id) return;
+      if (
+        !alive.current ||
+        sequence.current !== id ||
+        request.signal.aborted ||
+        controller.current !== request
+      )
+        return;
       if (
         signature(current.current) !== captured ||
         latestPreview.current !== priorPreview
@@ -176,9 +296,11 @@ export function AutoConfigure({
         throw new Error(
           "The draft or preview changed during generation. Your edits were kept; try again from the current plan.",
         );
+
       let next: Preview;
-      if ("plan" in result) next = result as Preview;
-      else {
+      if ("plan" in result) {
+        next = result as Preview;
+      } else {
         const { assumptions, ...fields } = result;
         next = {
           plan: { ...snapshot, ...fields },
@@ -191,24 +313,68 @@ export function AutoConfigure({
         throw new Error(
           "This suggestion is stale. Generate again from the current plan.",
         );
-      setPreview(next);
-      setBase(captured);
-      setSelected([]);
-      setInstruction("");
+
+      if (blank && !refine) {
+        setApplying(true);
+        const validated = await api<Plan>(
+          "/setup/validate",
+          "POST",
+          next.plan,
+          undefined,
+          request.signal,
+        );
+        if (
+          !alive.current ||
+          sequence.current !== id ||
+          request.signal.aborted ||
+          controller.current !== request
+        )
+          return;
+        if (
+          signature(current.current) !== captured ||
+          latestPreview.current !== priorPreview
+        )
+          throw new Error(
+            "The draft changed while validating. Your edits were kept; try again from the current plan.",
+          );
+        const appliedSignature = signature({ ...snapshot, ...validated });
+        setUndo({ previous: snapshot, appliedSignature });
+        onApply(validated);
+        setPreview(null);
+        setBase("");
+        setSelected([]);
+      } else {
+        setPreview(next);
+        setBase(captured);
+        setSelected([]);
+        if (refine) setDescription("");
+      }
     } catch (e) {
-      if (alive.current && sequence.current === id && !request.signal.aborted) {
+      if (
+        alive.current &&
+        sequence.current === id &&
+        !request.signal.aborted &&
+        controller.current === request
+      ) {
         if (signature(current.current) === captured) onValidationError(e);
         setError((e as Error).message);
       }
     } finally {
-      if (alive.current && sequence.current === id) setBusy(false);
+      if (alive.current && sequence.current === id) {
+        setBusy(false);
+        setApplying(false);
+        setActiveAction(null);
+      }
     }
   }
+
   async function apply() {
     if (!preview || stale || !selected.length) return;
-    const candidate = structuredClone(plan);
-    const expected = signature(plan);
+    const snapshot = structuredClone(current.current);
+    const candidate = structuredClone(snapshot);
+    const expected = signature(snapshot);
     const expectedPreview = preview;
+
     for (const group of selected) {
       if (group === "criteria" || group === "priorities") continue;
       for (const key of groups[group].keys)
@@ -216,7 +382,7 @@ export function AutoConfigure({
     }
     if (selected.includes("criteria")) {
       candidate.competencies = preview.plan.competencies.map((c) => {
-        const old = plan.competencies.find((p) => p.id === c.id);
+        const old = snapshot.competencies.find((p) => p.id === c.id);
         return {
           ...c,
           weight: old?.weight ?? 1,
@@ -238,10 +404,13 @@ export function AutoConfigure({
           : c;
       });
     }
-    setApplying(true);
-    setError("");
+
+    controller.current?.abort();
     const request = new AbortController();
     controller.current = request;
+    const id = ++sequence.current;
+    setApplying(true);
+    setError("");
     try {
       const validated = await api<Plan>(
         "/setup/validate",
@@ -252,6 +421,7 @@ export function AutoConfigure({
       );
       if (
         !alive.current ||
+        sequence.current !== id ||
         request.signal.aborted ||
         controller.current !== request
       )
@@ -264,23 +434,168 @@ export function AutoConfigure({
           "The draft changed while validating. Your edits and preview were kept.",
         );
       onApply(validated);
+      setUndo(null);
       setPreview(null);
       setBase("");
       setSelected([]);
     } catch (e) {
-      if (alive.current && !request.signal.aborted) {
+      if (
+        alive.current &&
+        sequence.current === id &&
+        !request.signal.aborted &&
+        controller.current === request
+      ) {
+        if (signature(current.current) === expected) onValidationError(e);
         setError((e as Error).message);
       }
     } finally {
-      if (alive.current && controller.current === request) setApplying(false);
+      if (
+        alive.current &&
+        sequence.current === id &&
+        controller.current === request
+      )
+        setApplying(false);
     }
   }
+
+  function undoLastApply() {
+    if (!undo || signature(current.current) !== undo.appliedSignature) return;
+    onApply(structuredClone(undo.previous));
+    setUndo(null);
+    setError("");
+  }
+
+  function renderGroupDetails(
+    group: Group,
+    proposed: Plan,
+    competencyNames: Map<string, string>,
+  ) {
+    switch (group) {
+      case "scene":
+        return (
+          <>
+            <p>
+              <strong>{proposed.role}</strong> · {proposed.level}
+            </p>
+            <p>{proposed.context || "No context provided."}</p>
+          </>
+        );
+      case "criteria":
+        return proposed.competencies.length ? (
+          proposed.competencies.map((c) => (
+            <details className="competency-editor" key={c.id}>
+              <summary>{c.name}</summary>
+              <p>{c.expectation}</p>
+              <dl>
+                {(proposed.rubric_version === 2
+                  ? ([
+                      "below",
+                      "limited",
+                      "partial",
+                      "meets",
+                      "exceeds",
+                    ] as const)
+                  : (["below", "meets", "exceeds"] as const)
+                ).map((key) => (
+                  <div key={key}>
+                    <dt>{key}</dt>
+                    <dd>{c[key] ?? ""}</dd>
+                  </div>
+                ))}
+              </dl>
+            </details>
+          ))
+        ) : (
+          <p className="subtle">No criteria proposed.</p>
+        );
+      case "priorities":
+        return proposed.competencies.length ? (
+          <dl>
+            {proposed.competencies.map((c) => (
+              <div key={c.id}>
+                <dt>
+                  {c.name} · Weight {c.weight} ·{" "}
+                  {c.critical
+                    ? "Critical (review if below meets or unassessed)"
+                    : "Not critical"}
+                </dt>
+                <dd>{c.rationale || "No rationale provided."}</dd>
+              </div>
+            ))}
+          </dl>
+        ) : (
+          <p className="subtle">No priorities proposed.</p>
+        );
+      case "questions":
+        return proposed.questions.length ? (
+          proposed.questions.map((q) => {
+            const mappedNames = (q.competency_ids ?? []).map(
+              (id) => competencyNames.get(id) ?? id,
+            );
+            return (
+              <p key={q.id}>
+                {q.text} · {q.expected_seconds}s
+                {q.verbatim ? " · Verbatim" : ""}
+                <br />
+                <span className="subtle">
+                  Mapped criteria:{" "}
+                  {mappedNames.length ? mappedNames.join(", ") : "None"}
+                </span>
+              </p>
+            );
+          })
+        ) : (
+          <p className="subtle">No required questions proposed.</p>
+        );
+      case "qualifications":
+        return proposed.qualifications.length ? (
+          <ul>
+            {proposed.qualifications.map((item, i) => (
+              <li key={i}>{item}</li>
+            ))}
+          </ul>
+        ) : (
+          <p className="subtle">No qualifications proposed.</p>
+        );
+      case "time":
+        return (
+          <p>
+            Time cap: {Number((proposed.duration_seconds / 60).toFixed(2))}{" "}
+            minutes ({proposed.duration_seconds}s)
+          </p>
+        );
+      case "style":
+        return (
+          <dl>
+            <div>
+              <dt>Difficulty</dt>
+              <dd>{proposed.difficulty || "None"}</dd>
+            </div>
+            <div>
+              <dt>Tone</dt>
+              <dd>{proposed.tone || "None"}</dd>
+            </div>
+            <div>
+              <dt>Follow-up depth</dt>
+              <dd>{proposed.follow_up_depth}</dd>
+            </div>
+            <div>
+              <dt>Guidance</dt>
+              <dd>{proposed.guidance || "None"}</dd>
+            </div>
+          </dl>
+        );
+    }
+  }
+
   return (
     <details className="panel advanced">
       <summary>
         Auto Configure{" "}
         <span className="subtle">
-          Review a proposal before changing your draft
+          {isBlank
+            ? "Generate an editable draft from your instructions or JD"
+            : "Review selective changes or refine your draft"}
         </span>
       </summary>
       <div className="advanced-body">
@@ -290,9 +605,13 @@ export function AutoConfigure({
             rows={3}
             maxLength={6000}
             value={description}
-            disabled={busy}
+            disabled={busy || applying}
             onChange={(e) => setDescription(e.target.value)}
-            placeholder="Describe the work, level, time and priorities, or paste plain job description text. Your instructions take priority over an attached JD."
+            placeholder={
+              isBlank
+                ? "Describe the role, level, time cap and priorities, or paste plain job description text. Your instructions take priority over an attached JD."
+                : "Describe a new suggestion or a refinement (e.g., keep the five-minute cap and first question; replace theory with a practical debugging scenario)."
+            }
           />
         </label>
         <label>
@@ -303,7 +622,7 @@ export function AutoConfigure({
           <input
             type="file"
             accept=".pdf,.docx,.txt"
-            disabled={busy || uploading}
+            disabled={busy || uploading || applying}
             onChange={(e) => {
               const file = e.currentTarget.files?.[0];
               if (file) void attach(file, e.currentTarget);
@@ -319,6 +638,8 @@ export function AutoConfigure({
               className="text-button"
               onClick={() => {
                 upload.current?.abort();
+                upload.current = null;
+                setUploading(false);
                 setFileName("");
                 setJob("");
                 setError("");
@@ -344,14 +665,51 @@ export function AutoConfigure({
               applying ||
               (description + job).trim().length < 10
             }
-            onClick={() => generate()}
+            onClick={() => void generate(false)}
           >
-            {busy ? "Preparing suggestion…" : "Suggest a plan"}
+            {activeAction === "generate" && (busy || applying)
+              ? isBlank
+                ? "Generating draft…"
+                : "Preparing suggestion…"
+              : isBlank
+                ? "Generate draft"
+                : "Suggest a plan"}
+          </button>
+          <button
+            type="button"
+            className="button secondary small"
+            disabled={
+              isBlank ||
+              busy ||
+              uploading ||
+              applying ||
+              description.trim().length < 3
+            }
+            onClick={() => void generate(true)}
+          >
+            {activeAction === "refine" && busy ? "Refining…" : "Refine plan"}
           </button>
           <button type="button" className="text-button" onClick={clear}>
             Discard temporary context
           </button>
         </div>
+        {undo && (
+          <div className="actions">
+            <button
+              type="button"
+              className="button secondary small"
+              disabled={busy || uploading || applying || undoEdited}
+              onClick={undoLastApply}
+            >
+              Undo auto-configure
+            </button>
+            <span className="subtle">
+              {undoEdited
+                ? "Undo is disabled because manual edits were made after auto-configure."
+                : "Editable draft populated. Review below or undo to restore the previous blank draft."}
+            </span>
+          </div>
+        )}
         {error && (
           <p className="error" role="alert">
             {error}
@@ -373,140 +731,86 @@ export function AutoConfigure({
                     your current edited draft.
                   </p>
                 )}
-                <h4>Role, level, context and time cap</h4>
-                <p>
-                  <strong>{preview.plan.role}</strong> · {preview.plan.level} ·{" "}
-                  Time cap: {preview.plan.duration_seconds / 60} minutes
-                </p>
-                <p>{preview.plan.context || "No context provided."}</p>
-                <h4>Criteria and rating descriptions</h4>
                 <p className="subtle">
-                  Criteria define what is assessed and the rating descriptions
-                  for each competency. Priorities below define score
-                  contribution and human-review requirements.
+                  Your current manual weights, questions and qualifications stay
+                  unchanged unless you check their group below.
                 </p>
-                {preview.plan.competencies.map((c) => (
-                  <details className="competency-editor" key={c.id}>
-                    <summary>{c.name}</summary>
-                    <p>{c.expectation}</p>
-                    <dl>
-                      {(preview.plan.rubric_version === 2
-                        ? ([
-                            "below",
-                            "limited",
-                            "partial",
-                            "meets",
-                            "exceeds",
-                          ] as const)
-                        : (["below", "meets", "exceeds"] as const)
-                      ).map((key) => (
-                        <div key={key}>
-                          <dt>{key}</dt>
-                          <dd>{c[key] ?? ""}</dd>
-                        </div>
-                      ))}
-                    </dl>
-                  </details>
-                ))}
-                <h4>Weights, critical requirements and rationale</h4>
-                <p className="subtle">
-                  Priorities control each criterion&apos;s weight (score
-                  contribution), whether a below-meets or unassessed result
-                  needs human review (critical), and its rationale.
-                </p>
-                {preview.plan.competencies.length ? (
-                  <details className="competency-editor" open>
-                    <summary>
-                      Proposed priorities ({preview.plan.competencies.length})
-                    </summary>
-                    <dl>
-                      {preview.plan.competencies.map((c) => (
-                        <div key={c.id}>
-                          <dt>
-                            {c.name} · Weight {c.weight} ·{" "}
-                            {c.critical
-                              ? "Critical (review if below meets or unassessed)"
-                              : "Not critical"}
-                          </dt>
-                          <dd>{c.rationale || "No rationale provided."}</dd>
-                        </div>
-                      ))}
-                    </dl>
-                  </details>
-                ) : (
-                  <p className="subtle">No priorities proposed.</p>
-                )}
-                <h4>Required questions and mappings</h4>
-                {preview.plan.questions.length ? (
-                  preview.plan.questions.map((q) => {
-                    const mappedNames = (q.competency_ids ?? []).map(
-                      (id) => competencyNames.get(id) ?? id,
-                    );
+                <fieldset>
+                  <legend>Choose changes to apply</legend>
+                  {(Object.keys(groups) as Group[]).map((group) => {
+                    const changed = groupChanged(group, plan, preview.plan);
                     return (
-                      <p key={q.id}>
-                        {q.text} · {q.expected_seconds}s
-                        {q.verbatim ? " · Verbatim" : ""}
-                        <br />
-                        <span className="subtle">
-                          Mapped criteria:{" "}
-                          {mappedNames.length ? mappedNames.join(", ") : "None"}
-                        </span>
-                      </p>
+                      <div key={group}>
+                        <div className="inline spread">
+                          <label className="check">
+                            <input
+                              type="checkbox"
+                              checked={selected.includes(group)}
+                              onChange={(e) =>
+                                setSelected((s) =>
+                                  e.target.checked
+                                    ? [...s, group]
+                                    : s.filter((g) => g !== group),
+                                )
+                              }
+                            />
+                            {groups[group].label}
+                          </label>
+                          <span className="inline">
+                            <span className="subtle">
+                              {groupSummary(group, preview.plan)}
+                            </span>
+                            <span
+                              className={changed ? "badge outline" : "badge"}
+                            >
+                              {changed ? "Changed" : "Unchanged"}
+                            </span>
+                          </span>
+                        </div>
+                        {group === "questions" &&
+                          !preview.plan.questions.length &&
+                          !!plan.questions.length && (
+                            <p className="notice">
+                              Your current draft has {plan.questions.length}{" "}
+                              required{" "}
+                              {plan.questions.length === 1
+                                ? "question"
+                                : "questions"}
+                              . Applying &ldquo;{groups.questions.label}&rdquo;
+                              will clear them.
+                            </p>
+                          )}
+                        {group === "qualifications" &&
+                          !preview.plan.qualifications.length &&
+                          !!plan.qualifications.length && (
+                            <p className="notice">
+                              Your current draft has{" "}
+                              {plan.qualifications.length}{" "}
+                              {plan.qualifications.length === 1
+                                ? "qualification"
+                                : "qualifications"}
+                              . Applying &ldquo;{groups.qualifications.label}
+                              &rdquo; will clear them.
+                            </p>
+                          )}
+                        <details className="competency-editor">
+                          <summary>
+                            Inspect proposed {groups[group].label.toLowerCase()}
+                          </summary>
+                          {renderGroupDetails(
+                            group,
+                            preview.plan,
+                            competencyNames,
+                          )}
+                        </details>
+                      </div>
                     );
-                  })
-                ) : (
-                  <p className="subtle">No required questions proposed.</p>
-                )}
-                {!preview.plan.questions.length && !!plan.questions.length && (
-                  <p className="notice">
-                    Your current draft has {plan.questions.length} required{" "}
-                    {plan.questions.length === 1 ? "question" : "questions"}.
-                    Applying &ldquo;{groups.questions.label}&rdquo; will clear
-                    them.
-                  </p>
-                )}
-                <h4>Qualifications</h4>
-                {preview.plan.qualifications.length ? (
-                  <ul>
-                    {preview.plan.qualifications.map((item, i) => (
-                      <li key={i}>{item}</li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="subtle">No qualifications proposed.</p>
-                )}
-                {!preview.plan.qualifications.length &&
-                  !!plan.qualifications.length && (
-                    <p className="notice">
-                      Your current draft has {plan.qualifications.length}{" "}
-                      {plan.qualifications.length === 1
-                        ? "qualification"
-                        : "qualifications"}
-                      . Applying &ldquo;{groups.qualifications.label}&rdquo;
-                      will clear them.
-                    </p>
-                  )}
-                <h4>Interview style and guidance</h4>
-                <dl>
-                  <div>
-                    <dt>Difficulty</dt>
-                    <dd>{preview.plan.difficulty || "None"}</dd>
-                  </div>
-                  <div>
-                    <dt>Tone</dt>
-                    <dd>{preview.plan.tone || "None"}</dd>
-                  </div>
-                  <div>
-                    <dt>Follow-up depth</dt>
-                    <dd>{preview.plan.follow_up_depth}</dd>
-                  </div>
-                  <div>
-                    <dt>Guidance</dt>
-                    <dd>{preview.plan.guidance || "None"}</dd>
-                  </div>
-                </dl>
+                  })}
+                </fieldset>
                 {!!preview.changes.length && (
-                  <p>Changed: {preview.changes.join(", ")}</p>
+                  <p className="subtle">
+                    Changed: {preview.changes.join(", ")}
+                  </p>
                 )}
                 {!!preview.assumptions.length && (
                   <ul>
@@ -515,61 +819,17 @@ export function AutoConfigure({
                     ))}
                   </ul>
                 )}
-                <fieldset>
-                  <legend>Choose changes to apply</legend>
-                  <p className="subtle">
-                    Your current manual weights, questions and qualifications
-                    stay unchanged unless you check their group below.
-                  </p>
-                  {(Object.keys(groups) as Group[]).map((group) => (
-                    <label className="check" key={group}>
-                      <input
-                        type="checkbox"
-                        checked={selected.includes(group)}
-                        onChange={(e) =>
-                          setSelected((s) =>
-                            e.target.checked
-                              ? [...s, group]
-                              : s.filter((g) => g !== group),
-                          )
-                        }
-                      />
-                      {groups[group].label}
-                    </label>
-                  ))}
-                </fieldset>
                 <button
                   type="button"
                   className="button secondary small"
                   disabled={busy || applying || stale || !selected.length}
-                  onClick={apply}
+                  onClick={() => void apply()}
                 >
                   {applying ? "Validating changes…" : "Apply selected changes"}
                 </button>
               </section>
             );
           })()}
-        <label>
-          Refine plan
-          <textarea
-            rows={2}
-            maxLength={6000}
-            value={instruction}
-            disabled={busy}
-            onChange={(e) => setInstruction(e.target.value)}
-            placeholder="Keep the five-minute cap and first question. Replace theory with a practical debugging scenario."
-          />
-        </label>
-        <button
-          type="button"
-          className="button secondary small"
-          disabled={
-            busy || uploading || applying || instruction.trim().length < 3
-          }
-          onClick={() => generate(true)}
-        >
-          Refine plan
-        </button>
       </div>
     </details>
   );

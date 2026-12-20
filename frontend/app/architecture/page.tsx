@@ -153,12 +153,12 @@ export default function Architecture() {
               <p>
                 The evaluator rereads the full committed transcript against the
                 frozen rubric. Exact quotes are checked against candidate turns,
-                followed by a separate check that the evidence supports the
-                claims. New rubrics use ratings 0–4 with Python-owned weighted
-                scoring. Missing evidence stays unassessed: incomplete coverage
-                has no final score. Legacy reports keep their original labels.
-                Model judgment can still overinterpret an answer; human review
-                remains necessary.
+                followed by a condition-level audit of the selected rating
+                descriptions and explicit qualifications. New rubrics use
+                ratings 0–4 with Python-owned weighted scoring. Missing evidence
+                stays unassessed: incomplete coverage has no final score. Legacy
+                reports keep their original labels. Model judgment can still
+                overinterpret an answer; human review remains necessary.
               </p>
             </article>
             <article className="panel">

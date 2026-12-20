@@ -40,6 +40,32 @@ export function AssessmentView({
     [deleteConfirm, setDeleteConfirm] = useState(false);
   const report = attempt.report;
   const score = report?.scoring;
+  const statusPreservesText = [
+    "processing",
+    "failed",
+    "report_failed",
+    "not_started",
+    "in_progress",
+  ].includes(attempt.status);
+  const assessmentLabel =
+    report && !statusPreservesText ? attempt.assessment_label : undefined;
+  const assessmentBadgeClass =
+    assessmentLabel === "Strong" || assessmentLabel === "Prepared"
+      ? "badge positive"
+      : "badge";
+  const competencyName = (id: string, fallback = "Criterion") =>
+    attempt.plan.competencies.find((c) => c.id === id)?.name || fallback;
+  const formatNeedsReview = (text: string) => {
+    let resolved = text;
+    for (const c of attempt.plan.competencies) {
+      const escaped = c.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      resolved = resolved.replace(
+        new RegExp(`(^|[^a-zA-Z0-9_-])${escaped}(?=$|[^a-zA-Z0-9_-])`, "g"),
+        (_match, prefix: string) => prefix + c.name,
+      );
+    }
+    return resolved;
+  };
   const points = (value: number) =>
     new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(
       value,
@@ -98,7 +124,19 @@ export function AssessmentView({
       <header className={styles.heading}>
         <div>
           <div className="inline">
-            <span className="badge">{attempt.status.replaceAll("_", " ")}</span>
+            <span className="badge">
+              {assessmentLabel
+                ? `Session: ${attempt.status.replaceAll("_", " ")}`
+                : attempt.status.replaceAll("_", " ")}
+            </span>
+            {assessmentLabel && (
+              <span
+                className={assessmentBadgeClass}
+                aria-label={`Assessment: ${assessmentLabel}`}
+              >
+                {assessmentLabel}
+              </span>
+            )}
             {sample && (
               <span className="badge">
                 Synthetic sample · Not a real candidate
@@ -179,6 +217,16 @@ export function AssessmentView({
             <>
               {score && (
                 <section className="panel" aria-label="Weighted assessment">
+                  {assessmentLabel && (
+                    <div className="inline">
+                      <span
+                        className={assessmentBadgeClass}
+                        aria-label={`Assessment: ${assessmentLabel}`}
+                      >
+                        {assessmentLabel}
+                      </span>
+                    </div>
+                  )}
                   <h2>
                     {score.complete
                       ? `${points(score.final_score!)} / 100`
@@ -193,11 +241,7 @@ export function AssessmentView({
                     <p className="notice">
                       Critical requirements need human review:{" "}
                       {score.critical_flags
-                        .map(
-                          (id) =>
-                            attempt.plan.competencies.find((c) => c.id === id)
-                              ?.name || id,
-                        )
+                        .map((id) => competencyName(id, "Critical criterion"))
                         .join(", ")}
                     </p>
                   )}
@@ -211,11 +255,7 @@ export function AssessmentView({
                     </p>
                     {score.unresolved.map((id) => (
                       <p key={id}>
-                        {
-                          attempt.plan.competencies.find((c) => c.id === id)
-                            ?.name
-                        }
-                        :{" "}
+                        {competencyName(id, "Unresolved criterion")}:{" "}
                         {report.assessments.find((a) => a.competency_id === id)
                           ?.next_question ||
                           "Gather evidence against the frozen criterion."}
@@ -225,6 +265,16 @@ export function AssessmentView({
                 </section>
               )}
               <section className={`panel summary-panel ${styles.summary}`}>
+                {!score && assessmentLabel && (
+                  <div className="inline">
+                    <span
+                      className={assessmentBadgeClass}
+                      aria-label={`Assessment: ${assessmentLabel}`}
+                    >
+                      {assessmentLabel}
+                    </span>
+                  </div>
+                )}
                 <span className="eyebrow">What the conversation showed</span>
                 <h2>{report.summary}</h2>
                 <div className={styles.summaryColumns}>
@@ -250,7 +300,7 @@ export function AssessmentView({
                       </ul>
                     ) : (
                       <p>
-                        Use the competency evidence to identify next questions.
+                        Use the criterion evidence to identify next questions.
                       </p>
                     )}
                   </div>
@@ -260,14 +310,14 @@ export function AssessmentView({
                     <strong>Needs human review</strong>
                     <ul>
                       {report.needs_review.map((value, i) => (
-                        <li key={i}>{value}</li>
+                        <li key={i}>{formatNeedsReview(value)}</li>
                       ))}
                     </ul>
                   </div>
                 )}
               </section>
               <div className={styles.sectionHeading}>
-                <h2>Competency evidence</h2>
+                <h2>Evaluation criteria</h2>
                 <p>
                   Coverage and performance are separate. Missing evidence is
                   never a zero.
@@ -290,7 +340,7 @@ export function AssessmentView({
                             ? `${points(score.weights[a.competency_id] || 0)}% of total`
                             : `Weight ${skill?.weight || 1}`}
                         </span>
-                        <h3>{skill?.name || a.competency_id}</h3>
+                        <h3>{skill?.name || `Criterion ${index + 1}`}</h3>
                       </div>
                       <div className={styles.badges}>
                         <span className="badge">
@@ -390,7 +440,21 @@ export function AssessmentView({
                 <section className="panel">
                   <h2>Qualifications · self-reported</h2>
                   {report.qualifications.map((q, i) => (
-                    <p key={i}>{Object.values(q).join(" · ")}</p>
+                    <div key={i}>
+                      <p>
+                        <strong>{q.requirement}</strong> ·{" "}
+                        {q.status?.replaceAll("_", " ")}
+                      </p>
+                      {q.quote && q.turn_id && (
+                        <button
+                          type="button"
+                          className="text-button"
+                          onClick={() => jump(q.turn_id, q.quote)}
+                        >
+                          “{q.quote}” · View candidate statement
+                        </button>
+                      )}
+                    </div>
                   ))}
                   <small>
                     Qualifications are separate from demonstrated technical

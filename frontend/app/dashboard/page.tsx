@@ -11,6 +11,7 @@ import {
   ResultsTable,
   InterviewsTable,
   statuses,
+  assessmentLabels,
   reference,
 } from "@/components/WorkspaceTables";
 
@@ -31,7 +32,14 @@ function Workspace() {
   const q = params.get("q") || "";
   const role = params.get("role") || "";
   const status = params.get("status") || "";
+  const assessment = params.get("assessment") || "";
   const scope = params.get("interview") || "";
+  const rawVersion = params.get("version") || "";
+  const parsedVersion = Number(rawVersion);
+  const version =
+    scope && Number.isInteger(parsedVersion) && parsedVersion > 0
+      ? String(parsedVersion)
+      : "";
   const planStatus = params.get("planStatus") || "";
   const page = Math.min(
     4000,
@@ -88,6 +96,8 @@ function Workspace() {
       interview: scope,
       offset: String(page * 25),
     });
+    if (assessment) query.set("assessment", assessment);
+    if (scope && version) query.set("version", version);
     const timer = setTimeout(() => {
       api<{ items: ResultRow[]; has_more: boolean }>(`/results?${query}`)
         .then((rows) => {
@@ -107,7 +117,7 @@ function Workspace() {
       active = false;
       clearTimeout(timer);
     };
-  }, [q, role, status, scope, page, view, revision]);
+  }, [q, role, status, assessment, scope, version, page, view, revision]);
   useEffect(() => {
     const refresh = () => {
       if (!document.hidden) setRevision((n) => n + 1);
@@ -122,11 +132,23 @@ function Workspace() {
   function filter(patch: Record<string, string>) {
     if (searchTimer.current) clearTimeout(searchTimer.current);
     const query = new URLSearchParams(window.location.search);
-    for (const [key, value] of Object.entries({
+    const nextPatch: Record<string, string> = {
       page: "",
       q: search,
       ...patch,
-    }))
+    };
+    if (
+      Object.hasOwn(patch, "interview") &&
+      patch.interview !== scope &&
+      !Object.hasOwn(patch, "version")
+    ) {
+      nextPatch.version = "";
+    }
+    const nextScope = Object.hasOwn(nextPatch, "interview")
+      ? nextPatch.interview
+      : scope;
+    if (!nextScope) nextPatch.version = "";
+    for (const [key, value] of Object.entries(nextPatch))
       value ? query.set(key, value) : query.delete(key);
     window.history.replaceState(
       null,
@@ -208,8 +230,35 @@ function Workspace() {
             : !row.share_token)),
   );
   const selected = interviews?.find((i) => i.id === scope);
+  const versionNumbers = scope
+    ? Array.from(
+        new Set([
+          ...(selected?.versions?.map((v) => v.number) || []),
+          ...(selected?.published_version
+            ? Array.from(
+                { length: selected.published_version },
+                (_, idx) => idx + 1,
+              )
+            : []),
+          ...(result?.items
+            .filter((r) => r.interview_id === scope)
+            .map((r) => r.plan_number) || []),
+          ...(version ? [Number(version)] : []),
+        ]),
+      )
+        .filter((n) => Number.isInteger(n) && n > 0)
+        .sort((a, b) => a - b)
+    : [];
   const error = actionError || (view === "results" ? resultError : planError);
-  const filtered = !!(q || role || status || scope || planStatus);
+  const filtered = !!(
+    q ||
+    role ||
+    status ||
+    assessment ||
+    scope ||
+    version ||
+    planStatus
+  );
   const returnTo = `/dashboard${params.size ? `?${params}` : ""}`;
   const createButton = (
     <div className="actions">
@@ -324,6 +373,38 @@ function Workspace() {
             )}
           </select>
         </label>
+        {view === "results" && (
+          <label className={styles.filter}>
+            <span className={styles.sr}>Filter by assessment</span>
+            <select
+              value={assessment}
+              onChange={(e) => filter({ assessment: e.target.value })}
+            >
+              <option value="">All assessments</option>
+              {assessmentLabels.map((label) => (
+                <option value={label} key={label}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {view === "results" && scope && (
+          <label className={styles.filter}>
+            <span className={styles.sr}>Filter by interview version</span>
+            <select
+              value={version}
+              onChange={(e) => filter({ version: e.target.value })}
+            >
+              <option value="">All versions</option>
+              {versionNumbers.map((v) => (
+                <option value={String(v)} key={v}>
+                  Version {v}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         {filtered && (
           <button className={styles.reset} onClick={clearFilters}>
             Clear filters
@@ -333,7 +414,7 @@ function Workspace() {
       {scope && view === "results" && (
         <div className={styles.scope}>
           Results for {selected?.draft.role || "selected interview"}
-          <button onClick={() => filter({ interview: "" })}>
+          <button onClick={() => filter({ interview: "", version: "" })}>
             Show all interviews
           </button>
         </div>

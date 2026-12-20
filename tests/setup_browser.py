@@ -152,9 +152,7 @@ def main():
         page = context.new_page()
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.goto(origin + "/interviews/setup")
-        auto = page.locator("details.panel.advanced").filter(
-            has_text="Review a proposal before changing your draft"
-        )
+        auto = page.locator("details.panel.advanced").first
         auto.locator("summary").first.click()
         page.get_by_label("Attach JD").set_input_files(
             {"name": "synthetic.txt", "mimeType": "text/plain", "buffer": b"Synthetic junior AI role"}
@@ -177,19 +175,30 @@ def main():
         page.get_by_role("button", name="Suggest a plan", exact=True).click()
         preview = page.get_by_role("region", name="Plan preview")
         expect(preview.get_by_role("heading", name="Review the proposed changes")).to_be_visible()
-        expect(
-            preview.get_by_role("heading", name="Interview style and guidance", exact=True)
-        ).to_be_visible()
+
+        def inspect(group):
+            summary = preview.get_by_text("Inspect proposed " + group, exact=True)
+            if not summary.evaluate("el => el.parentElement.open"):
+                summary.click()
+
+        for group in [
+            "interview style and guidance",
+            "required questions and mappings",
+            "qualifications",
+            "role, level and context",
+        ]:
+            inspect(group)
+        expect(preview.get_by_text("Tone", exact=True)).to_be_visible()
         expect(preview.get_by_text("Mapped criteria: Practical debugging", exact=False).first).to_be_visible()
         expect(preview.get_by_text("No qualifications proposed.", exact=True)).to_be_visible()
         expect(page.get_by_role("heading", name="Untitled interview", exact=True)).to_be_visible()
         assert calls[0]["job_description"].startswith("Synthetic junior AI engineer")
-        page.get_by_label("Refine plan", exact=True).fill(
+        page.get_by_label("Recruiter instructions", exact=True).fill(
             "Keep the five minute cap and first question. Replace theory with practical debugging."
         )
         page.get_by_role("button", name="Refine plan", exact=True).click()
         expect(preview.get_by_text("Debug a failed integration", exact=False)).to_be_visible()
-        page.get_by_label("Refine plan", exact=True).fill(
+        page.get_by_label("Recruiter instructions", exact=True).fill(
             "Keep the plan but shorten the second question estimate."
         )
         page.get_by_role("button", name="Refine plan", exact=True).click()
@@ -251,6 +260,7 @@ def main():
         page.get_by_role("button", name="Suggest a plan", exact=True).click()
         expect(auto.locator("p.error")).to_contain_text("provider unavailable")
         control["fail"] = False
+        inspect("role, level and context")
         expect(preview.get_by_text("Unaccepted suggestion", exact=True)).to_be_visible()
         page.get_by_label("Attach JD").set_input_files(
             {"name": "invalid.pdf", "mimeType": "application/pdf", "buffer": b"bad PDF"}
@@ -287,6 +297,7 @@ def main():
         empty.update(questions=[], qualifications=[])
         control["proposal"] = empty
         page.get_by_role("button", name="Suggest a plan", exact=True).click()
+        inspect("required questions and mappings")
         expect(preview.get_by_text("No required questions proposed.", exact=True)).to_be_visible()
         expect(preview.locator("p.notice").filter(has_text="required questions")).to_contain_text(
             "will clear"
@@ -308,12 +319,69 @@ def main():
         auto.locator("summary").first.click()
         expect(preview).to_have_count(0)
         expect(page.get_by_label("Job description (optional)")).to_have_count(0)
-        expect(page.get_by_label("Refine plan", exact=True)).to_have_value("")
+        expect(page.get_by_label("Recruiter instructions", exact=True)).to_have_value("")
         expect(page.get_by_text("synthetic.txt", exact=False)).to_have_count(0)
         page.get_by_role("button", name="Publish version").click()
         expect(page.get_by_role("heading", name="Frozen rubric")).to_be_visible()
         expect(page.get_by_label("Attach JD")).to_have_count(0)
         assert row["published_plan"] == manual and not errors, errors
+
+        # A genuinely blank draft is populated without saving or publishing; undo cannot erase later edits.
+        blank = dict(
+            rubric_version=2,
+            role="Untitled interview",
+            level="Junior",
+            context="",
+            duration_seconds=300,
+            language="en",
+            competencies=[],
+            qualifications=[],
+            questions=[],
+            difficulty="Match the stated level",
+            tone="Calm, direct and attentive",
+            follow_up_depth=3,
+            guidance="",
+        )
+        row.update(
+            draft=copy.deepcopy(blank),
+            draft_revision=0,
+            published_plan=None,
+            published_version=None,
+            share_token=None,
+            is_open=False,
+            versions=[],
+        )
+        control.update(proposal=proposed, hold=False, fail=False, field_error=False, hold_validation=False)
+        page.goto(origin + "/interviews/setup")
+        auto.locator("summary").first.click()
+        assert auto.locator("textarea").count() == 1
+        page.get_by_label("Recruiter instructions").fill("Generate a five-minute junior AI screening plan.")
+        page.get_by_role("button", name="Generate draft", exact=True).click()
+        expect(page.get_by_role("heading", name="AI Engineer", exact=True)).to_be_visible()
+        assert row["draft"] == blank and not row["is_open"]
+        page.get_by_role("button", name="Undo auto-configure").click()
+        expect(page.get_by_role("heading", name="Untitled interview", exact=True)).to_be_visible()
+        page.get_by_role("button", name="Generate draft", exact=True).click()
+        expect(page.get_by_role("heading", name="AI Engineer", exact=True)).to_be_visible()
+        page.get_by_label("Role", exact=True).fill("Preserved manual edit")
+        expect(page.get_by_role("button", name="Undo auto-configure")).to_be_disabled()
+        expect(page.get_by_text("Undo is disabled because manual edits", exact=False)).to_be_visible()
+        page.goto(origin + "/interviews/setup")
+        auto.locator("summary").first.click()
+        page.get_by_label("Recruiter instructions").fill("Generate a five-minute junior AI screening plan.")
+        control["hold_validation"] = True
+        with page.expect_request("**/api/setup/validate"):
+            page.get_by_role("button", name="Generate draft", exact=True).click()
+        page.get_by_label("Role", exact=True).fill("Changed during blank validation")
+        request, body = validations.pop()
+        request.fulfill(json=Plan.model_validate(body).model_dump())
+        control["hold_validation"] = False
+        expect(auto.locator("p.error")).to_contain_text("changed while validating")
+        expect(
+            page.get_by_role("heading", name="Changed during blank validation", exact=True)
+        ).to_be_visible()
+        assert page.get_by_label("0 · Demonstrably incorrect", exact=False).count() == 0
+        assert row["draft"] == blank and not errors, errors
         browser.close()
     print(
         "Setup browser passed: synthetic JD, two refinements, selective apply/manual preservation, stale and failed responses, upload error, reset/publish context clearing, keyboard and narrow layouts."

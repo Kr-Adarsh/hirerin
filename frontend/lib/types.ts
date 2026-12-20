@@ -102,6 +102,7 @@ export type Metric = {
 export type Attempt = {
   id: string;
   status: string;
+  assessment_label?: string;
   plan_version_id: string;
   plan_number?: number;
   plan: Plan;
@@ -119,6 +120,7 @@ export type ResultRow = {
   scoring?: ScoreSummary | null;
   key_finding?: string | null;
   legacy_rating?: string | null;
+  assessment_label?: string;
   id: string;
   interview_id: string;
   candidate_name: string | null;

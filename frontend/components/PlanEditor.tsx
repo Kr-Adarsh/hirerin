@@ -451,7 +451,7 @@ export function PlanEditor({
       <section className="panel">
         <div className="section-heading">
           <div>
-            <h2>What good looks like</h2>
+            <h2>Evaluation criteria</h2>
             <p>
               Clear expectations make the conversation and assessment useful.
             </p>
@@ -465,7 +465,7 @@ export function PlanEditor({
         </div>
         {plan.competencies.length === 0 && (
           <p className="notice">
-            This draft has no criteria yet. Add at least one competency with
+            This draft has no criteria yet. Add at least one criterion with
             valid anchors and weight before saving.
           </p>
         )}
@@ -583,7 +583,7 @@ export function PlanEditor({
                   className="text-button danger"
                   onClick={() => removeCompetency(i)}
                 >
-                  Remove competency
+                  Remove criterion
                 </button>
               </fieldset>
             </details>
@@ -600,7 +600,7 @@ export function PlanEditor({
             ])
           }
         >
-          + Add competency
+          + Add criterion
         </button>
       </section>
       <details className="panel advanced">

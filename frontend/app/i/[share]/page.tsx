@@ -11,6 +11,7 @@ type Resume = {
   status: string;
   deadline: string | null;
   expires_at: string;
+  server_time?: string;
 };
 type Info = {
   role: string;
@@ -21,6 +22,24 @@ type Info = {
   consent_version: string;
   resume: Resume | null;
 };
+type Stage =
+  | "loading"
+  | "load_error"
+  | "intro"
+  | "ready_resume"
+  | "equipment"
+  | "recovering"
+  | "active"
+  | "done"
+  | "declined"
+  | "removed";
+
+const TERMINAL_STATUSES = new Set([
+  "processing",
+  "completed",
+  "incomplete",
+  "report_failed",
+]);
 
 export default function Candidate({
   params,
@@ -29,7 +48,7 @@ export default function Candidate({
 }) {
   const { share } = use(params);
   const [info, setInfo] = useState<Info | null>(null);
-  const [stage, setStage] = useState("intro");
+  const [stage, setStage] = useState<Stage>("loading");
   const [consent, setConsent] = useState(false);
   const [displayName, setDisplayName] = useState("");
   const [error, setError] = useState("");
@@ -43,30 +62,265 @@ export default function Candidate({
   const [muted, setMuted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [endConfirm, setEndConfirm] = useState(false);
+  const [needsGesture, setNeedsGesture] = useState(false);
+  const [recoveryNote, setRecoveryNote] = useState("");
+  const [reconnectStopped, setReconnectStopped] = useState(false);
+  const [resumedSession, setResumedSession] = useState(false);
+  const [showRecoveryHint, setShowRecoveryHint] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const voice = useRef<VoiceClient | null>(null);
+  const epoch = useRef(0);
   const deadline = useRef(0);
   const offset = useRef(0);
-  useEffect(() => {
-    api<Info>(`/candidate/${share}`)
-      .then((data) => {
-        setInfo(data);
-        if (
-          data.resume &&
-          ["processing", "completed", "incomplete", "report_failed"].includes(
-            data.resume.status,
-          )
-        ) {
+
+  function disposeClient() {
+    epoch.current += 1;
+    const current = voice.current;
+    voice.current = null;
+    current?.dispose();
+  }
+
+  function createClient(runEpoch: number) {
+    const client = new VoiceClient(
+      (event) => {
+        if (voice.current !== client || epoch.current !== runEpoch) return;
+        if (event.type === "state") {
+          const nextState = String(event.state);
+          setState(nextState);
+          if (nextState === "connecting" || nextState === "reconnecting") {
+            setReconnectStopped(false);
+            if (
+              nextState === "reconnecting" &&
+              event.reason === "connection_conflict"
+            ) {
+              setError("Another connection may still be closing; retrying...");
+            }
+          } else {
+            setError((prev) =>
+              prev === "Another connection may still be closing; retrying..."
+                ? ""
+                : prev,
+            );
+          }
+        }
+        if (event.type === "response") setState("thinking");
+        if (event.type === "phrase" && typeof event.question === "string") {
+          setQuestion(event.question);
+        }
+        if (event.type === "ready" || event.type === "clock") {
+          const parsedDeadline = Date.parse(String(event.deadline));
+          if (Number.isFinite(parsedDeadline)) {
+            deadline.current = parsedDeadline;
+          }
+          const parsedServerTime = Date.parse(String(event.server_time));
+          if (Number.isFinite(parsedServerTime)) {
+            offset.current = parsedServerTime - Date.now();
+          }
+          if (deadline.current) {
+            setRemaining(
+              Math.max(0, deadline.current - Date.now() - offset.current),
+            );
+          }
+          if (
+            typeof event.current_question === "string" &&
+            event.current_question.trim()
+          ) {
+            setQuestion(event.current_question);
+          }
+          if (event.type === "ready") {
+            if (event.recovered === true) setShowRecoveryHint(true);
+            setReconnectStopped(false);
+            setError("");
+            setStage("active");
+            setState(
+              typeof event.state === "string" &&
+                ["collecting", "waiting", "listening"].includes(event.state)
+                ? event.state
+                : "listening",
+            );
+          }
+        }
+        if (event.type === "clear") setState("listening");
+        if (event.type === "answer_saved") {
+          setShowRecoveryHint(false);
+          setState("thinking");
+          setError("");
+        }
+        if (event.type === "error") {
+          setError(String(event.message || "Connection error."));
+          if (event.exhausted === true) {
+            setReconnectStopped(true);
+            setState("disconnected");
+          }
+        }
+        if (event.type === "unavailable") {
+          if (voice.current === client) voice.current = null;
+          setStage("removed");
+          setError("");
+        }
+        if (event.type === "completed") {
+          if (voice.current === client) voice.current = null;
           setStage("done");
+          setError("");
+        }
+      },
+      (nextLevel) => {
+        if (voice.current !== client || epoch.current !== runEpoch) return;
+        setLevel(nextLevel);
+      },
+    );
+    return client;
+  }
+
+  async function beginActiveRecovery(auto = false) {
+    disposeClient();
+    const runEpoch = epoch.current;
+    const client = createClient(runEpoch);
+    voice.current = client;
+    setBusy(true);
+    setNeedsGesture(false);
+    setRecoveryNote("");
+    setReconnectStopped(false);
+    if (!auto) setError("");
+    try {
+      await client.prepare();
+      if (
+        voice.current !== client ||
+        epoch.current !== runEpoch ||
+        client.closed
+      ) {
+        return;
+      }
+      setMic(true);
+      setStage("active");
+      setState("reconnecting");
+      client.connect(share);
+    } catch (e) {
+      if (voice.current !== client || epoch.current !== runEpoch) return;
+      voice.current = null;
+      client.dispose();
+      setMic(false);
+      setStage("recovering");
+      setNeedsGesture(true);
+      setRecoveryNote(
+        (e as Error).message ||
+          "Browser permission or audio playback requires a click to resume.",
+      );
+    } finally {
+      if (epoch.current === runEpoch) setBusy(false);
+    }
+  }
+
+  async function startReadyResume() {
+    disposeClient();
+    const runEpoch = epoch.current;
+    const client = createClient(runEpoch);
+    voice.current = client;
+    setBusy(true);
+    setError("");
+    try {
+      await client.prepare();
+      if (
+        voice.current !== client ||
+        epoch.current !== runEpoch ||
+        client.closed
+      ) {
+        return;
+      }
+      setMic(true);
+      setStage("active");
+      setState("connecting");
+      client.connect(share);
+    } catch (e) {
+      if (voice.current !== client || epoch.current !== runEpoch) return;
+      voice.current = null;
+      client.dispose();
+      setMic(false);
+      setError((e as Error).message);
+    } finally {
+      if (epoch.current === runEpoch) setBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    disposeClient();
+    const runEpoch = epoch.current;
+    const controller = new AbortController();
+    setStage("loading");
+    setInfo(null);
+    setConsent(false);
+    setDisplayName("");
+    setError("");
+    setState("ready");
+    setLevel(0);
+    setMic(false);
+    setSpeaker(false);
+    setSpeakerPlayed(false);
+    setQuestion("");
+    setRemaining(null);
+    setMuted(false);
+    setBusy(false);
+    setEndConfirm(false);
+    setNeedsGesture(false);
+    setRecoveryNote("");
+    setReconnectStopped(false);
+    setResumedSession(false);
+    deadline.current = 0;
+    offset.current = 0;
+
+    api<Info>(
+      `/candidate/${share}`,
+      "GET",
+      undefined,
+      undefined,
+      controller.signal,
+    )
+      .then((data) => {
+        if (controller.signal.aborted || epoch.current !== runEpoch) return;
+        setInfo(data);
+        if (data.resume?.deadline) {
+          const parsedDeadline = Date.parse(data.resume.deadline);
+          if (Number.isFinite(parsedDeadline)) {
+            deadline.current = parsedDeadline;
+            const serverMs = data.resume.server_time
+              ? Date.parse(data.resume.server_time)
+              : NaN;
+            if (Number.isFinite(serverMs)) {
+              offset.current = serverMs - Date.now();
+            }
+            setRemaining(
+              Math.max(0, deadline.current - Date.now() - offset.current),
+            );
+          }
+        }
+        if (data.resume && TERMINAL_STATUSES.has(data.resume.status)) {
+          setStage("done");
+        } else if (data.resume?.status === "active") {
+          setConsent(true);
+          setResumedSession(true);
+          setShowRecoveryHint(true);
+          setStage("recovering");
+          void beginActiveRecovery(true);
         } else if (data.resume) {
           setConsent(true);
-          setStage("equipment");
+          setStage("ready_resume");
+        } else {
+          setStage("intro");
         }
       })
-      .catch((e) => setError(e.message));
+      .catch((e) => {
+        if (controller.signal.aborted || epoch.current !== runEpoch) return;
+        setError((e as Error).message);
+        setStage("load_error");
+      });
+
     return () => {
-      voice.current?.dispose();
+      controller.abort();
+      disposeClient();
     };
-  }, [share]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [share, loadAttempt]);
+
   useEffect(() => {
     const timer = setInterval(() => {
       if (deadline.current)
@@ -76,15 +330,17 @@ export default function Candidate({
     }, 250);
     return () => clearInterval(timer);
   }, []);
+
   async function accept() {
     setBusy(true);
     setError("");
     try {
-      await api(`/candidate/${share}/consent`, "POST", {
+      const created = await api<Resume>(`/candidate/${share}/consent`, "POST", {
         accepted: true,
         disclosure_version: info?.consent_version,
         display_name: displayName.trim(),
       });
+      setInfo((prev) => (prev ? { ...prev, resume: created } : prev));
       setStage("equipment");
     } catch (e) {
       setError((e as Error).message);
@@ -92,62 +348,49 @@ export default function Candidate({
       setBusy(false);
     }
   }
+
   async function equipment() {
     setBusy(true);
     setError("");
-    voice.current?.dispose();
-    const client = new VoiceClient((event) => {
-      if (event.type === "state") setState(String(event.state));
-      if (event.type === "response") setState("thinking");
-      if (event.type === "phrase") setQuestion(String(event.question));
-      if (event.type === "ready" || event.type === "clock") {
-        deadline.current = Date.parse(String(event.deadline));
-        offset.current = Date.parse(String(event.server_time)) - Date.now();
-        if (event.type === "ready")
-          setState(
-            typeof event.state === "string" &&
-              ["collecting", "waiting", "listening"].includes(event.state)
-              ? event.state
-              : "listening",
-          );
-      }
-      if (event.type === "clear") setState("listening");
-      if (event.type === "answer_saved") {
-        setState("thinking");
-        setError("");
-      }
-      if (event.type === "error") setError(String(event.message));
-      if (event.type === "unavailable") {
-        setStage("removed");
-        setError("");
-      }
-      if (event.type === "completed") {
-        setStage("done");
-        setError("");
-      }
-    }, setLevel);
+    disposeClient();
+    const runEpoch = epoch.current;
+    const client = createClient(runEpoch);
     voice.current = client;
     try {
       await client.prepare();
+      if (
+        voice.current !== client ||
+        epoch.current !== runEpoch ||
+        client.closed
+      ) {
+        return;
+      }
       setMic(true);
     } catch (e) {
+      if (voice.current !== client || epoch.current !== runEpoch) return;
+      voice.current = null;
+      client.dispose();
       setError((e as Error).message);
       setMic(false);
     } finally {
-      setBusy(false);
+      if (epoch.current === runEpoch) setBusy(false);
     }
   }
+
   function start() {
     setError("");
     setStage("active");
-    voice.current?.context?.resume();
+    setState("connecting");
+    void voice.current?.context?.resume();
     voice.current?.connect(share);
   }
+
   function end() {
     setState("saving your last answer");
     voice.current?.send({ type: "end" });
     setEndConfirm(false);
   }
+
   const duration = (info?.duration_seconds || 0) / 60;
   const progress =
     remaining === null || !info
@@ -156,6 +399,12 @@ export default function Candidate({
           0,
           Math.min(1, 1 - remaining / (info.duration_seconds * 1000)),
         );
+  const canRetryTurn =
+    stage === "active" &&
+    !reconnectStopped &&
+    state !== "reconnecting" &&
+    state !== "connecting";
+
   return (
     <div className={`${styles.shell} ${stage === "active" ? styles.room : ""}`}>
       <header className={styles.header}>
@@ -163,7 +412,8 @@ export default function Candidate({
         <span className="subtle">
           {info ? `${info.role} · ${info.recruiter_name}` : "Your interview"}
         </span>
-        {stage === "active" && (
+        {(stage === "active" ||
+          (stage === "recovering" && remaining !== null)) && (
           <div
             className={styles.timer}
             role="timer"
@@ -177,6 +427,26 @@ export default function Candidate({
         id="main"
         className={stage === "active" ? styles.live : styles.main}
       >
+        {stage === "loading" && (
+          <section className={`panel ${styles.receipt}`}>
+            <span className="badge">Resolving session</span>
+            <h1>Getting your interview ready…</h1>
+            <p>Checking whether you have an active interview to resume.</p>
+          </section>
+        )}
+        {stage === "load_error" && (
+          <section className={`panel ${styles.receipt}`}>
+            <span className="badge">Unable to load</span>
+            <h1>We could not open this interview link.</h1>
+            <p>{error || "Please check your connection and try again."}</p>
+            <button
+              className="button secondary"
+              onClick={() => setLoadAttempt((n) => n + 1)}
+            >
+              Try again
+            </button>
+          </section>
+        )}
         {stage === "intro" && (
           <div className={styles.preparation}>
             <section className={styles.overview}>
@@ -277,21 +547,39 @@ export default function Candidate({
             )}
           </div>
         )}
+        {stage === "ready_resume" && (
+          <section className={`panel ${styles.receipt}`}>
+            <span className="badge">Consent saved</span>
+            <h1>Ready to start your interview?</h1>
+            <p>
+              Your consent is saved and your {duration}-minute interview clock
+              has not started yet.
+            </p>
+            <div className="actions">
+              <button
+                className="button"
+                disabled={busy}
+                onClick={startReadyResume}
+              >
+                {busy ? "Preparing microphone…" : "Start interview"}
+              </button>
+              <button
+                className="button secondary"
+                disabled={busy}
+                onClick={() => setStage("equipment")}
+              >
+                Check microphone and speakers
+              </button>
+            </div>
+          </section>
+        )}
         {stage === "equipment" && (
           <div className={styles.preparation}>
             <section className={styles.overview}>
-              <span className="badge">
-                {info?.resume ? "Welcome back" : "Equipment check"}
-              </span>
-              <h1>
-                {info?.resume
-                  ? "Continue your interview?"
-                  : "Check your microphone and speakers"}
-              </h1>
+              <span className="badge">Equipment check</span>
+              <h1>Check your microphone and speakers</h1>
               <p>
-                {info?.resume
-                  ? "Your saved answers and original deadline are preserved. We’ll repeat the last question if you did not hear it."
-                  : "This takes about a minute. Your interview clock has not started."}
+                This takes about a minute. Your interview clock has not started.
               </p>
               <PreparationSteps active={2} duration={duration} />
             </section>
@@ -361,15 +649,45 @@ export default function Candidate({
                 disabled={!mic || !speaker}
                 onClick={start}
               >
-                {info?.resume ? "Resume interview" : "Start interview"}
+                Start interview
               </button>
               <p className={styles.hint}>
-                {info?.resume
-                  ? "The original interview clock keeps running."
-                  : `Pressing Start begins the ${duration} minute round when the connection is ready.`}
+                Pressing Start begins the {duration} minute round when the
+                connection is ready.
               </p>
             </section>
           </div>
+        )}
+        {stage === "recovering" && (
+          <section className={`panel ${styles.receipt}`}>
+            <span className="badge">Active interview</span>
+            <h1>
+              {needsGesture
+                ? "Resume your interview"
+                : "Reconnecting your interview…"}
+            </h1>
+            <p>
+              {needsGesture
+                ? recoveryNote
+                : "Restoring your microphone and audio connection automatically."}
+            </p>
+            <p className={styles.hint}>
+              Committed answers and your original deadline are saved on the
+              server; any unsaved words spoken just before disconnecting may
+              need continuing.
+            </p>
+            {needsGesture && (
+              <div className="actions">
+                <button
+                  className="button"
+                  disabled={busy}
+                  onClick={() => beginActiveRecovery(false)}
+                >
+                  {busy ? "Reconnecting…" : "Resume interview"}
+                </button>
+              </div>
+            )}
+          </section>
         )}
         {stage === "active" && (
           <>
@@ -389,11 +707,17 @@ export default function Candidate({
                       speaking: "Hirerin is speaking",
                       connecting: "Connecting your interview",
                       reconnecting: "Reconnecting your saved interview",
+                      disconnected: "Connection paused",
                     }[state] || state}
               </div>
               <p className={styles.hint}>Current question</p>
               <div className="question" aria-live="polite">
-                <h2>{question || "Your first question will appear here."}</h2>
+                <h2>
+                  {question ||
+                    (resumedSession
+                      ? "Reconnecting to your current question…"
+                      : "Your first question will appear here.")}
+                </h2>
               </div>
             </div>
             <div
@@ -410,10 +734,13 @@ export default function Candidate({
                 />
               ))}
             </div>
-            {state === "reconnecting" && (
+            {(state === "reconnecting" ||
+              (resumedSession && state === "connecting") ||
+              showRecoveryHint) && (
               <p className="notice">
-                Your saved answers are safe. We’ll reconnect automatically. Your
-                original clock keeps running.
+                Committed answers are saved on the server; any unsaved words may
+                need continuing. If your answer was interrupted, please continue
+                from where you left off. Your original clock keeps running.
               </p>
             )}
             {remaining !== null && remaining < 60000 && remaining > 0 && (
@@ -579,15 +906,24 @@ export default function Candidate({
             <p>The interview was deleted. Your microphone has stopped.</p>
           </section>
         )}
-        {error && (
+        {error && stage !== "load_error" && (
           <div className="error" role="alert">
             {error}
-            {stage === "active" && (
+            {canRetryTurn && (
               <button
                 className="text-button"
                 onClick={() => voice.current?.send({ type: "retry" })}
               >
                 Retry saved turn
+              </button>
+            )}
+            {stage === "active" && reconnectStopped && (
+              <button
+                className="text-button"
+                disabled={busy}
+                onClick={() => beginActiveRecovery(false)}
+              >
+                Resume interview
               </button>
             )}
           </div>
