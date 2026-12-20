@@ -66,6 +66,10 @@ Prefer evidence references: use strings from the supplied citations catalogue in
 Each ID refers to an exact candidate quotation. Do not rewrite, shorten with ellipses, or paraphrase those quotes.
 If no catalogue entry supports a condition, flag it or quote another reliable candidate span exactly. Never invent a reference.
 Use the supplied qualification_checks as targets too; technical familiarity cannot stand in for a self-report of particular experience.
+For numeric rubrics, unsupported must contain objects with target, identity and reason, never legacy strings.
+Use target=criterion with its exact ID, or target=qualification with its exact requirement, for a rejected rating, explanation or qualification.
+Use target=report, identity=narrative ONLY for unsupported overall summary/strengths/gaps, not for a criterion's rejection.
+Keep unrelated valid targets separate; a rejected qualification does not invalidate demonstrated technical skill.
 """
 
 NUMERIC_POLICY = """This is rubric version 2. Assess each stable criterion once across its relevant committed answers and follow-ups.
@@ -157,7 +161,9 @@ def audit_citations(report):
 
 
 def audit_errors(audit, plan, report, turns):
-    errors = list(audit.unsupported)
+    errors = [
+        item if isinstance(item, str) else f"{item.identity}: {item.reason}" for item in audit.unsupported
+    ]
     if plan.rubric_version != 2:
         return errors
     targets = {
@@ -292,6 +298,123 @@ def insufficient_report(plan, reason):
     return scored_report(plan, report)
 
 
+def scoped_evidence(report, plan, turns):
+    issues = {}
+    for target, identities, field, key in (
+        ("criterion", [c.id for c in plan.competencies], "assessments", "competency_id"),
+        ("qualification", plan.qualifications, "qualifications", "requirement"),
+    ):
+        for identity in identities:
+            items = [item for item in getattr(report, field) if getattr(item, key) == identity]
+            if len(items) != 1:
+                issues[target, identity] = ["Return this frozen target exactly once."]
+                continue
+            scoped_plan = plan.model_copy(
+                update={
+                    "competencies": [c for c in plan.competencies if c.id == identity]
+                    if target == "criterion"
+                    else [],
+                    "qualifications": [identity] if target == "qualification" else [],
+                }
+            )
+            scoped_report = report.model_copy(
+                update={
+                    "assessments": items if target == "criterion" else [],
+                    "qualifications": items if target == "qualification" else [],
+                }
+            )
+            errors = validate_evidence(scoped_report, scoped_plan, turns)
+            if errors:
+                issues[target, identity] = errors
+        if any(getattr(item, key) not in identities for item in getattr(report, field)):
+            issues["report", field] = ["Unrecognized targets were excluded from the frozen rubric."]
+    return issues
+
+
+def scoped_audit(audit, plan, report, turns):
+    issues = {}
+    frozen = {("criterion", c.id) for c in plan.competencies} | {
+        ("qualification", q) for q in plan.qualifications
+    }
+    targets = {("criterion", item["criterion_id"]) for item in rating_checks(plan, report)} | {
+        ("qualification", q.requirement) for q in report.qualifications if q.status == "self_reported"
+    }
+    citations = audit_citations(report)
+    for target, identity in targets:
+        checks = [
+            c.model_copy(deep=True) for c in audit.checks if (c.target, c.identity) == (target, identity)
+        ]
+        # References belong to the full audit payload, not the renumbered scoped report.
+        for check in checks:
+            for condition in check.conditions:
+                condition.evidence = [
+                    Evidence.model_validate(citations[e]) if isinstance(e, str) and e in citations else e
+                    for e in condition.evidence
+                ]
+        scoped_plan = plan.model_copy(
+            update={
+                "competencies": [c for c in plan.competencies if c.id == identity]
+                if target == "criterion"
+                else [],
+                "qualifications": [identity] if target == "qualification" else [],
+            }
+        )
+        scoped_report = report.model_copy(
+            update={
+                "assessments": [a for a in report.assessments if a.competency_id == identity]
+                if target == "criterion"
+                else [],
+                "qualifications": [q for q in report.qualifications if q.requirement == identity]
+                if target == "qualification"
+                else [],
+            }
+        )
+        errors = audit_errors(
+            audit.model_copy(update={"unsupported": [], "checks": checks}), scoped_plan, scoped_report, turns
+        )
+        if errors:
+            issues[target, identity] = errors
+    for item in audit.unsupported:
+        if isinstance(item, str) or (item.target != "report" and (item.target, item.identity) not in frozen):
+            # An ambiguous legacy rejection cannot safely certify any scored target.
+            for key in targets:
+                issues.setdefault(key, []).append(
+                    "Audit rejection could not be attributed to a frozen target."
+                )
+            issues.setdefault(("report", "audit"), []).append(
+                str(item) if isinstance(item, str) else item.reason
+            )
+        else:
+            issues.setdefault((item.target, item.identity), []).append(item.reason)
+    if any((c.target, c.identity) not in targets for c in audit.checks):
+        issues["report", "audit"] = ["Unrecognized audit targets were excluded."]
+    return issues
+
+
+def retained_report(plan, report, accepted, qualifications, issues):
+    fallback = insufficient_report(
+        plan, "Some assessment targets could not be validated. Human review is required."
+    )
+    report = report.model_copy(deep=True)
+    report.assessments = [
+        accepted.get(a.competency_id, a).model_copy(deep=True) for a in fallback.assessments
+    ]
+    for assessment in report.assessments:
+        if ("criterion", assessment.competency_id) in issues and assessment.competency_id not in accepted:
+            assessment.summary = "The proposed rating could not be validated; recorded answers remain available for human review."
+    report.qualifications = [
+        qualifications.get(q.requirement, q).model_copy(deep=True) for q in fallback.qualifications
+    ]
+    report.summary = f"Validated evidence retained for {len(accepted)} of {len(plan.competencies)} criteria. Unvalidated ratings require human review."
+    report.strengths, report.gaps = [], []
+    report.needs_review.extend(
+        f"Validation {target} {identity}: {reason}"
+        for (target, identity), reasons in issues.items()
+        for reason in reasons
+    )
+    return report
+
+
 def audit_messages(plan, report, transcript):
     checks = rating_checks(plan, report)
     qualifications = [q.model_dump() for q in report.qualifications if q.status == "self_reported"]
@@ -355,14 +478,48 @@ async def evaluate(models, attempt, turns):
     ]
     report = None
     audit_fallback = False
+    accepted, qualifications = {}, {}
+    validation_history = []
     for repair in range(2):
         if plan.rubric_version == 2:
             report = await models.structured(messages, NumericEvaluation, compact_schema=True)
         else:
             report = await models.structured(messages, Evaluation)
-        errors = validate_evidence(report, plan, turns)
-        if not errors:
-            messages_to_audit = audit_messages(plan, report, transcript)
+        if plan.rubric_version == 2:
+            # Freeze independently checked parts while the same transcript's rejected
+            # targets get their single repair. A repair cannot erase accepted evidence.
+            report.assessments = [accepted.get(a.competency_id, a) for a in report.assessments]
+            report.qualifications = [qualifications.get(q.requirement, q) for q in report.qualifications]
+            issues = scoped_evidence(report, plan, turns)
+            auditable = report.model_copy(
+                update={
+                    "assessments": [
+                        a
+                        for a in report.assessments
+                        if ("criterion", a.competency_id) not in issues
+                        and a.competency_id in {c.id for c in plan.competencies}
+                    ],
+                    "qualifications": [
+                        q
+                        for q in report.qualifications
+                        if ("qualification", q.requirement) not in issues
+                        and q.requirement in plan.qualifications
+                    ],
+                }
+            )
+            errors = [reason for reasons in issues.values() for reason in reasons]
+        else:
+            issues = {}
+            auditable = report
+            errors = validate_evidence(report, plan, turns)
+        if not errors or (
+            plan.rubric_version == 2
+            and (
+                rating_checks(plan, auditable)
+                or any(q.status == "self_reported" for q in auditable.qualifications)
+            )
+        ):
+            messages_to_audit = audit_messages(plan, auditable, transcript)
             try:
                 audit = await models.structured(
                     messages_to_audit,
@@ -382,10 +539,41 @@ async def evaluate(models, attempt, turns):
                 log.info("evaluation_audit_fallback code=%s", exc.code)
                 audit_fallback = True
                 audit = await models.structured(messages_to_audit, EvidenceAudit, compact_schema=True)
-            errors = audit_errors(audit, plan, report, turns)
+            if plan.rubric_version == 2:
+                issues.update(scoped_audit(audit, plan, auditable, turns))
+                for assessment in auditable.assessments:
+                    if (
+                        "criterion",
+                        assessment.competency_id,
+                    ) not in issues and assessment.status == "assessed":
+                        accepted[assessment.competency_id] = assessment.model_copy(deep=True)
+                for qualification in auditable.qualifications:
+                    if (
+                        "qualification",
+                        qualification.requirement,
+                    ) not in issues and qualification.status == "self_reported":
+                        qualifications[qualification.requirement] = qualification.model_copy(deep=True)
+                errors = [reason for reasons in issues.values() for reason in reasons]
+            else:
+                errors = audit_errors(audit, plan, report, turns)
         if not errors:
             break
+        if plan.rubric_version == 2:
+            validation_history.extend(
+                f"Pass {repair + 1}, {target} {identity}: {reason}"
+                for (target, identity), reasons in issues.items()
+                for reason in reasons
+            )
+            log.warning(
+                "evaluation_validation_rejected attempt=%s pass=%s target_count=%s",
+                attempt.get("id", "offline"),
+                repair + 1,
+                len(issues),
+            )
         if repair:
+            if plan.rubric_version == 2:
+                report = retained_report(plan, report, accepted, qualifications, issues)
+                break
             return insufficient_report(
                 plan, "Evidence remained unsupported after one repair. Human review is required."
             )
@@ -411,6 +599,7 @@ async def evaluate(models, attempt, turns):
                                 },
                             }
                             for a in report.assessments
+                            if a.competency_id in {c.id for c in plan.competencies}
                         ]
                         if plan.rubric_version == 2
                         else [],
@@ -418,6 +607,7 @@ async def evaluate(models, attempt, turns):
                 ),
             }
         )
+    report.needs_review.extend(validation_history)
     if audit_fallback:
         report.needs_review.append(
             "Independent audit capacity was unavailable; the evaluation model audited its own claims. Review the cited evidence and ratings."

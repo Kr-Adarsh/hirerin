@@ -198,8 +198,14 @@ class AuditCheck(Model):
     conditions: list[ConditionEvidence] = Field(min_length=1, max_length=20)
 
 
+class AuditRejection(Model):
+    target: Literal["criterion", "qualification", "report"]
+    identity: str
+    reason: str = Field(min_length=1, max_length=2000)
+
+
 class EvidenceAudit(Model):
-    unsupported: list[str] = Field(default_factory=list)
+    unsupported: list[str | AuditRejection] = Field(default_factory=list)
     checks: list[AuditCheck] = Field(default_factory=list, max_length=32)
 
 
