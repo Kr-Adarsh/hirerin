@@ -1,3 +1,4 @@
+import asyncio
 import json
 import re
 from contextlib import aclosing
@@ -6,6 +7,7 @@ from typing import TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from backend.conversation import exposed, question_context
+from backend.coverage import next_requirement, targeted_question, targets_criterion
 from backend.models import LiveAction, Plan
 from backend.providers import ProviderError, parse_json
 
@@ -24,7 +26,12 @@ class InterviewState(TypedDict):
     unanswered_required_ids: list[str]
     silence_event: str | None
     turn_completion_required: bool
+    mandatory_pending: bool
     welcoming: bool
+    elicited_competencies: list[str]
+    coverage_authoritative: bool
+    candidate_requested_end: bool
+    provisional_required_id: str | None
 
 
 def boundaries(state):
@@ -33,6 +40,12 @@ def boundaries(state):
         actions.remove("listen")
     if state.get("probe_budget_remaining", 1) <= 0:
         actions.remove("probe")
+    if (
+        state.get("mandatory_pending")
+        and state["remaining_seconds"] > 0
+        and not state.get("candidate_requested_end")
+    ):
+        actions.remove("finish")
     if state["remaining_seconds"] <= 0:
         actions = ["finish"]
     return {"permitted_actions": actions}
@@ -166,7 +179,20 @@ def question_progress(plan, turns):
             not in {"thinking", "repeat", "clarification", "introduction", "recovery", "other"}
         ]
         metadata = turn.get("metadata", {})
-        objective = metadata.get("objective_id")
+        configured = next((q for q in plan.questions if q.id == metadata.get("required_question_id")), None)
+        anchored = [
+            c.id
+            for c in plan.competencies
+            if configured
+            and (
+                targets_criterion(turn["text"], c)
+                or configured.competency_ids == [c.id]
+                or len(plan.competencies) == 1
+            )
+        ]
+        objective = metadata.get("assessment_opportunity_for") or (
+            anchored[0] if len(anchored) == 1 else None if configured else metadata.get("objective_id")
+        )
         text = question_context(turn)
         identity = (objective, " ".join(text.split()).casefold())
         if (
@@ -274,6 +300,8 @@ def live_context(attempt, turns, state, analysis=None):
     if analysis:
         context["advisory_analysis"] = analysis
     policy = LIVE_POLICY
+    if state.get("coverage_authoritative"):
+        policy += "\nMandatory question completion and competency opportunities are separate. Follow the server supplied elicited_competencies and pending requirements. Never claim coverage for unasked topics. Prefer untouched competencies over additional probes. A candidate skip is an opportunity, never evidence of correctness."
     if state.get("welcoming"):
         policy += """
 This is the unscored welcome/readiness phase, before technical questioning.
@@ -319,6 +347,23 @@ Your next turn must clarify their wording: ask them to restate or explain what t
 Do not infer or name the technical term you think they meant. Do not test a guessed mechanism yet.
 Choose clarify; candidate confirmation is needed before substantive probing can resume.
 """
+    if state.get("coverage_authoritative") and not state.get("candidate_requested_end"):
+        requirement = next_requirement(
+            plan,
+            state["covered_questions"] + state.get("unanswered_required_ids", []),
+            state.get("elicited_competencies", []),
+        )
+        if requirement and not requirement["required_question_id"] and state["remaining_seconds"] > 0:
+            criterion = next(c for c in plan.competencies if c.id == requirement["objective_id"])
+            context["backend_selected_competency"] = criterion.model_dump()
+            policy += """\nWhen the candidate is ready for a new question, the backend_selected_competency is the next assessment opportunity.
+Choose ask with its exact objective_id and no required_question_id. Formulate one natural, concrete question
+using the conversation, role, level, difficulty and remaining_seconds. Connect to their experience where useful,
+but elicit the selected competency independently; do not repeat an answered question or supply the solution.
+Mention the competency's distinctive name words naturally so its target is explicit. Use one question mark,
+at most 100 words, and no closing speech. Preserve listen/wait/repeat/clarify and unfinished-answer handling.
+This directive overrides the default first-question instruction when no recruiter question serves this competency.
+"""
     return [{"role": "system", "content": policy}, {"role": "user", "content": json.dumps(context)}]
 
 
@@ -351,6 +396,54 @@ async def action_stream(models, messages, state, plan, *, provider="groq", on_to
                 if action.input_relation == "repeat":
                     action.action = "repeat"
                 action.objective_id = action.objective_id or state.get("objective_id")
+                if state.get("coverage_authoritative"):
+                    # Claims are advisory only; the server's transcript ledger is authoritative.
+                    action.covered_question_ids = []
+                    redirect = next_requirement(
+                        plan,
+                        state["covered_questions"] + state.get("unanswered_required_ids", []),
+                        state.get("elicited_competencies", []),
+                    )
+                    if (
+                        redirect
+                        and state["remaining_seconds"] > 0
+                        and not state.get("candidate_requested_end")
+                        and action.action in {"finish", "probe", "move_on", "ask"}
+                        and (
+                            action.action == "finish"
+                            or action.input_relation not in {"continuation", "recovery", "other", "repeat"}
+                        )
+                    ):
+                        forced = LiveAction(
+                            action="ask",
+                            objective_id=redirect["objective_id"] or state.get("objective_id"),
+                            required_question_id=redirect["required_question_id"],
+                            input_relation=action.input_relation,
+                        )
+                        question = redirect["text"]
+                        if (
+                            not redirect["required_question_id"]
+                            and action.action in {"ask", "move_on"}
+                            and action.objective_id == redirect["objective_id"]
+                            and not action.required_question_id
+                        ):
+                            # Buffer only this short targeted question: reject unsuitable speech
+                            # before playback without another model call or partial closing text.
+                            candidate = pending
+                            try:
+                                async with asyncio.timeout(3):
+                                    async for tail in stream:
+                                        candidate += tail
+                                        if len(candidate) > 1000:
+                                            break
+                            except (ProviderError, TimeoutError):
+                                candidate = ""
+                            criterion = next(c for c in plan.competencies if c.id == redirect["objective_id"])
+                            if targeted_question(candidate.strip(), criterion):
+                                question = candidate.strip()
+                        yield "action", forced
+                        yield "phrase", question
+                        return
                 if action.action not in state["permitted_actions"] or (
                     action.objective_id and action.objective_id not in {c.id for c in plan.competencies}
                 ):
@@ -377,10 +470,14 @@ async def action_stream(models, messages, state, plan, *, provider="groq", on_to
                 missing = (
                     {q.id for q in plan.questions}
                     - effective_covered
-                    - set(action.covered_question_ids)
                     - set(state.get("unanswered_required_ids", []))
                 )
-                if action.action == "finish" and missing and state["remaining_seconds"] > 0:
+                if (
+                    action.action == "finish"
+                    and missing
+                    and state["remaining_seconds"] > 0
+                    and not state.get("candidate_requested_end")
+                ):
                     raise ProviderError("required_items_unaddressed")
                 if action.action == "repeat":
                     repeated = state.get("repeat_turn")

@@ -17,6 +17,7 @@ from backend.controller import (
     welcome_text,
 )
 from backend.conversation import exposed, question_context, recovery_only
+from backend.coverage import next_requirement, opportunities, requested_end, targeted_question
 from backend.db import Conflict, digest, now
 from backend.models import AnalysisInput, AnalysisResult, LiveAction, Plan, identifier
 from backend.providers import ProviderError
@@ -415,13 +416,20 @@ class VoiceSession:
         if not created:
             return
         if not self.ending and not self.silence_advancing:
-            if metadata.get("conversation_kind") != "recovery" and not metadata.get("continuation_incomplete"):
+            if metadata.get("conversation_kind") != "recovery" and not metadata.get(
+                "continuation_incomplete"
+            ):
                 self.recovery_prompted_target = None
             # When substantive text is available, let the interviewer progress normally instead of looping speech_gap.
             await self.launch_response()
 
     async def mark_addressed(self, attempt, question_id, turn):
-        if not question_id:
+        if (
+            not question_id
+            or not turn
+            or not exposed(turn)
+            or turn["metadata"].get("required_question_id") != question_id
+        ):
             return
         covered = list(dict.fromkeys(attempt["covered_questions"] + [question_id]))
         await self.store.execute(
@@ -501,14 +509,25 @@ class VoiceSession:
                     and (qid := required_id(plan, t))
                 )
             )
-            addressed = list(
-                dict.fromkeys(attempt["covered_questions"] + ([addressable] if addressable else []))
+            committed_ledger = opportunities(plan, turns)
+            ledger = opportunities(plan, turns, include_pending=True)
+            addressed = ledger["covered_questions"]
+            # Ignore persisted/model-only claims; repair this cache from transcript facts.
+            await self.store.execute(
+                "UPDATE attempts SET covered_questions=%s WHERE id=%s AND owner_id=%s",
+                (Jsonb(committed_ledger["covered_questions"]), self.attempt_id, self.owner),
             )
+            attempt["covered_questions"] = committed_ledger["covered_questions"]
+            requirement = next_requirement(plan, addressed + no_response, ledger["elicited_competencies"])
             unanswered = [q for q in plan.questions if q.id not in addressed + no_response]
             objective = attempt["current_objective"] or plan.competencies[0].id
             _, _, probe_run = question_progress(plan, turns)
             used = probe_run["count"] if probe_run["objective_id"] == objective else 0
             state = {
+                "coverage_authoritative": True,
+                "elicited_competencies": ledger["elicited_competencies"],
+                "mandatory_pending": bool(requirement),
+                "candidate_requested_end": bool(last_candidate and requested_end(last_candidate["text"])),
                 "probe_budget_remaining": max(0, plan.follow_up_depth - used),
                 "attempt_id": self.attempt_id,
                 "plan_version_id": attempt["plan_version_id"],
@@ -543,6 +562,8 @@ class VoiceSession:
                 state["permitted_actions"] = [
                     a for a in state["permitted_actions"] if a not in {"probe", "move_on"}
                 ]
+            if state.get("candidate_requested_end") and "finish" not in state["permitted_actions"]:
+                state["permitted_actions"].append("finish")
             previous = next((t for t in reversed(turns) if t["speaker"] == "interviewer"), None)
             repeated = next(
                 (
@@ -576,7 +597,7 @@ class VoiceSession:
             # A saved closing is a terminal progression decision. Interrupting
             # its playback or asking to hear it again must not reopen questioning.
             if previous and previous["metadata"].get("action") == "finish":
-                replay = previous
+                replay = previous if not requirement or state.get("candidate_requested_end") else None
             required = unanswered[0] if unanswered else None
             fixed = None
             self.current_control = control
@@ -796,7 +817,11 @@ class VoiceSession:
                                 # Classify candidate turns from the candidate's input relation, never Rin's outgoing action.
                                 kind = last_candidate["metadata"].get("conversation_kind")
                                 if relation in {"repeat", "recovery", "other"}:
-                                    kind = "thinking" if (relation == "other" and action.action == "wait") else relation
+                                    kind = (
+                                        "thinking"
+                                        if (relation == "other" and action.action == "wait")
+                                        else relation
+                                    )
                                 elif kind == "recovery" and relation in {"answer", "continuation"}:
                                     kind = "recovery"
                                 if last_candidate["metadata"].get("completion_state") in {"pending", "held"}:
@@ -836,43 +861,8 @@ class VoiceSession:
                                     "UPDATE attempts SET current_objective=%s WHERE id=%s AND owner_id=%s",
                                     (action.objective_id, self.attempt_id, self.owner),
                                 )
-                            if (
-                                action.covered_question_ids
-                                and not self.welcoming
-                                and action.action
-                                not in {
-                                    "wait",
-                                    "repeat",
-                                    "clarify",
-                                }
-                            ):
-                                unheard_required = {
-                                    t["metadata"].get("required_question_id")
-                                    for t in turns
-                                    if t["speaker"] == "interviewer"
-                                    and not t.get("heard_text")
-                                    and t["metadata"].get("required_question_id")
-                                }
-                                heard_required = {
-                                    t["metadata"].get("required_question_id")
-                                    for t in turns
-                                    if t["speaker"] == "interviewer"
-                                    and t.get("heard_text")
-                                    and not t["metadata"].get("superseded_by_continuation")
-                                    and t["metadata"].get("required_question_id")
-                                }
-                                blocked_required = unheard_required - heard_required
-                                valid_covered = [
-                                    qid for qid in action.covered_question_ids if qid not in blocked_required
-                                ]
-                                if valid_covered:
-                                    covered = list(
-                                        dict.fromkeys(attempt["covered_questions"] + valid_covered)
-                                    )
-                                    await self.store.execute(
-                                        "UPDATE attempts SET covered_questions=%s WHERE id=%s AND owner_id=%s",
-                                        (Jsonb(covered), self.attempt_id, self.owner),
-                                    )
+                            # Never persist model-claimed topic coverage. It is recomputed from
+                            # actual exposed questions and candidate opportunities on each response.
                             continue
                         if generation != self.generation or self.closed:
                             return
@@ -903,6 +893,22 @@ class VoiceSession:
                                 "silence_checkin": self.current_control == "checkin",
                                 "recovery_prompt": self.current_control == "speech_gap",
                                 "wait_seconds": action.wait_seconds,
+                                "assessment_opportunity_for": requirement["assessment_opportunity_for"]
+                                if requirement
+                                and action.action == "ask"
+                                and action.objective_id == requirement["objective_id"]
+                                and action.required_question_id == requirement["required_question_id"]
+                                and (
+                                    value == requirement["text"]
+                                    or (
+                                        not requirement["required_question_id"]
+                                        and targeted_question(
+                                            value,
+                                            next(c for c in plan.competencies if c.id == action.objective_id),
+                                        )
+                                    )
+                                )
+                                else None,
                             },
                         )
                         if not question:
