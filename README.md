@@ -10,7 +10,9 @@ That correction should count. It should also leave a question open: what happens
 
 Hirerin keeps both statements, separates demonstrated knowledge from missing evidence, and lets the reviewer jump from a claim to its exact transcript quote. This example is synthetic; hiring decisions stay with a person.
 
-![hireRin application showing a synthetic interview report, supporting assessment summary and recruiter decision panel](docs/images/application-review.png)
+## Overview
+
+![hireRin architecture: candidate audio, voice orchestration, transcript storage and evaluation](assets/overview.png)
 
 ## Explore without API keys
 
