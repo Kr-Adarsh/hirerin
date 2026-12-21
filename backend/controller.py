@@ -409,6 +409,14 @@ async def action_stream(models, messages, state, plan, *, provider="groq", on_to
                         and state["remaining_seconds"] > 0
                         and not state.get("candidate_requested_end")
                         and action.action in {"finish", "probe", "move_on", "ask"}
+                        # Untouched competencies take priority, but completing one
+                        # opportunity must not eliminate useful adaptive follow-ups.
+                        and (
+                            action.action == "finish"
+                            or redirect["assessment_opportunity_for"]
+                            not in state.get("elicited_competencies", [])
+                            and redirect["assessment_opportunity_for"] is not None
+                        )
                         and (
                             action.action == "finish"
                             or action.input_relation not in {"continuation", "recovery", "other", "repeat"}

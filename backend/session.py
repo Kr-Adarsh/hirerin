@@ -597,7 +597,7 @@ class VoiceSession:
             # A saved closing is a terminal progression decision. Interrupting
             # its playback or asking to hear it again must not reopen questioning.
             if previous and previous["metadata"].get("action") == "finish":
-                replay = previous if not requirement or state.get("candidate_requested_end") else None
+                replay = previous
             required = unanswered[0] if unanswered else None
             fixed = None
             self.current_control = control

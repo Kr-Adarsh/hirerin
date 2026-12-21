@@ -10,7 +10,7 @@ That correction should count. It should also leave a question open: what happens
 
 Hirerin keeps both statements, separates demonstrated knowledge from missing evidence, and lets the reviewer jump from a claim to its exact transcript quote. This example is synthetic; hiring decisions stay with a person.
 
-![Synthetic assessment: a credited correction, an unresolved criterion and inspectable evidence](docs/images/report-review.png)
+![hireRin application showing a synthetic interview report, supporting assessment summary and recruiter decision panel](docs/images/application-review.png)
 
 ## Explore without API keys
 
