@@ -44,11 +44,6 @@ def main():
         score.get_by_text("Score details", exact=True).click()
         expect(score).to_contain_text("37.5–87.5 / 100")
         page.screenshot(path=str(output / "sample-desktop.png"))
-        if os.getenv("UPDATE_README_IMAGE") == "1":
-            image = Path("docs/images/report-review.png")
-            image.parent.mkdir(parents=True, exist_ok=True)
-            score.evaluate("el => el.scrollIntoView({block: 'start'})")
-            page.screenshot(path=str(image))
         page.get_by_role("button", name="Supporting evidence", exact=False).click()
         expect(page.locator("mark")).to_contain_text("unique order key")
         assert "tab=transcript" in page.url
