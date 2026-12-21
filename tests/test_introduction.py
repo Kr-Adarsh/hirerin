@@ -480,7 +480,7 @@ def test_begin_without_required_questions_uses_interviewer_for_first_objective(c
         context = json.loads(messages[1]["content"])
         assert context["phase"] == "welcome"
         yield json.dumps({"action": "ask", "objective_id": "reliable-writes"}) + "\n"
-        yield "Describe a reliability problem you investigated."
+        yield "For reliable writes and retries, what reliability problem have you investigated?"
 
     monkeypatch.setattr(client.app.state.models, "stream", stream)
     with socket(client, share) as ws:
@@ -488,7 +488,9 @@ def test_begin_without_required_questions_uses_interviewer_for_first_objective(c
         ws.send_json({"type": "begin"})
         events = heard(ws, begin=False)
         phrases = [e for e in events if e["type"] == "phrase"]
-        assert [e["text"] for e in phrases] == ["Describe a reliability problem you investigated."]
+        assert [e["text"] for e in phrases] == [
+            "For reliable writes and retries, what reliability problem have you investigated?"
+        ]
         assert all(e["phase"] == "interview" for e in phrases)
         ws.send_json({"type": "end"})
         while ws.receive_json()["type"] != "completed":
