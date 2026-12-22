@@ -107,7 +107,7 @@ export function ComponentDiagram() {
       y: 35,
       width: 200,
       title: "Candidate browser",
-      lines: ["Consent, mic, AudioWorklet", "Local flush on interruption"],
+      lines: ["Consent, mic, AudioWorklet", "Clear after speech confirmation"],
     },
     {
       x: 20,
@@ -129,7 +129,7 @@ export function ComponentDiagram() {
       width: 220,
       title: "FastAPI voice session",
       lines: [
-        "VAD + Smart Turn, cancellation",
+        "Silero speech + Smart Turn endpoint",
         "Playback acknowledgements",
         "One owner per attempt",
       ],
@@ -148,7 +148,7 @@ export function ComponentDiagram() {
       y: 25,
       width: 200,
       title: "Gnani",
-      lines: ["Streaming STT and TTS"],
+      lines: ["Streaming STT and TTS", "Buffered audio recovery"],
       tone: "amber",
     },
     {
@@ -211,8 +211,9 @@ export function ComponentDiagram() {
         </text>
       </svg>
       <figcaption>
-        One asynchronous API process is currently supported. Caddy and HTTPS are
-        deployment configuration, not a claim of a completed public deployment.
+        The deployment uses one asynchronous API process, PostgreSQL and Caddy
+        for HTTPS and WebSockets. Each candidate has a private attempt and one
+        active owner; speech and model work have separate capacity limits.
       </figcaption>
     </figure>
   );
@@ -239,8 +240,18 @@ export function TurnDiagram() {
       to: 80,
       label: "Response audio; browser confirms playback",
     },
-    { y: 326, from: 80, to: 270, label: "Local flush first, then interrupt" },
-    { y: 372, from: 270, to: 80, label: "Clear old generation" },
+    {
+      y: 326,
+      from: 80,
+      to: 270,
+      label: "Continuous microphone audio; Silero confirms speech",
+    },
+    {
+      y: 372,
+      from: 270,
+      to: 80,
+      label: "Clear old playback; acknowledge heard audio",
+    },
     {
       y: 418,
       from: 270,

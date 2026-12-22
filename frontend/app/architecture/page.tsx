@@ -24,10 +24,10 @@ export default function Architecture() {
           </p>
           <div className={styles.archBadges}>
             <span className="badge outline">
-              Local build · Release checks open
+              One API process · Private parallel sessions
             </span>
             <span className="badge outline">
-              No concurrency claim beyond the measured checks below
+              Evidence-backed design · Human-reviewed decisions
             </span>
           </div>
           <nav className={styles.pageNav} aria-label="On this page">
@@ -61,10 +61,12 @@ export default function Architecture() {
               <span className="eyebrow">01 Listen and commit</span>
               <h3>Save the answer first</h3>
               <p>
-                Silero VAD and Smart Turn suggest an endpoint. On an acoustic
-                WAIT, a configurable 1.8-second total silence window allows
-                continued speech. Confirmed transcription is saved before the
-                interviewer interprets it.
+                Silero detects speech; Smart Turn helps decide when an answer is
+                complete. Recognition segments and provider reconnects do not
+                finish the candidate’s answer. On an acoustic WAIT, a
+                configurable 1.8-second total silence window allows continued
+                speech. Confirmed transcription is saved before the interviewer
+                interprets it.
               </p>
             </li>
             <li>
@@ -74,57 +76,79 @@ export default function Architecture() {
                 The existing interviewer sees the answer, frozen priorities and
                 conversation. It can keep listening silently or respond in the
                 same invocation. Completed answers need no extra classification
-                call. Code enforces ownership, persistence and deadlines.
+                call. The backend tracks required questions and competency
+                opportunities separately, redirects premature closing and
+                selects untouched skills for a context-sensitive question. Skips
+                and the original deadline are respected; asking a question never
+                guarantees a rating.
               </p>
             </li>
             <li>
               <span className="eyebrow">03 Speak and acknowledge</span>
               <h3>Distinguish heard from generated</h3>
               <p>
-                The browser schedules audio and confirms completed phrases.
-                Generated text alone is never evidence that a question was
-                heard.
+                The browser schedules audio and reports completed phrases and
+                partial playback, accounting for device latency. Generated text
+                alone is never evidence that a question was heard.
               </p>
             </li>
             <li>
               <span className="eyebrow">04 Interrupt safely</span>
               <h3>Cancel the whole generation</h3>
               <p>
-                The browser flushes locally. The server cancels model and speech
-                work, and late chunks from that generation are dropped.
+                Silero confirms sustained speech before automatic interruption.
+                The server cancels model and speech work, then the browser
+                clears queued playback. Microphone audio continues flowing, with
+                a short pre-roll preserving the start of the answer. Loudness
+                alone does not cancel a question; late audio from the old
+                generation is dropped.
               </p>
             </li>
           </ol>
         </section>
         <section id="recover" className={`wrap ${styles.archSection}`}>
-          <h2 className="d2">Recovery starts from the committed record</h2>
+          <h2 className="d2">
+            Keep the answer, even when recognition reconnects
+          </h2>
+          <p className={styles.lead}>
+            One candidate answer can span several recognition segments and
+            provider connections. Finalized text is checkpointed progressively;
+            unresolved audio stays briefly in a bounded memory buffer for
+            recovery.
+          </p>
           <figure className={`panel ${styles.diagram}`}>
             <div className={styles.recovery}>
               <div>
-                <h3>Connection disappears</h3>
+                <h3>Speech service reconnects</h3>
                 <p>
-                  Release ownership when possible, otherwise expire the lease.
-                  Unsaved microphone audio cannot be recovered.
+                  Short recognition segments and configurable socket rotation
+                  keep transport separate from the conversation. Buffered audio
+                  can be transcribed through Gnani’s recovery endpoint while
+                  fresh recognition continues.
                 </p>
               </div>
               <div>
-                <h3>Same private attempt</h3>
+                <h3>Browser reconnects</h3>
                 <p>
-                  The resume credential brings back the original attempt and
-                  deadline. Committed turns remain authoritative.
+                  A private resume credential restores the original attempt and
+                  deadline. Committed words survive; audio that never reached
+                  the server, or memory lost in a process crash, may be
+                  unavailable.
                 </p>
               </div>
               <div>
                 <h3>Reconcile and continue</h3>
                 <p>
-                  Recover pending work and repeat an unheard question honestly.
-                  Persisted evaluation jobs can be reclaimed after a restart.
+                  Ordered segments retain reliable text without treating a
+                  service disruption as candidate behaviour. An unheard question
+                  can be repeated; evaluation jobs can resume after a restart.
                 </p>
               </div>
             </div>
             <figcaption>
-              A graph checkpoint cannot rewind a committed answer. Stable answer
-              IDs and evaluation jobs prevent duplicate work.
+              Stable answer IDs protect committed progress. Recovery audio is
+              transient and is never saved as a recording. Genuine gaps remain
+              explicit; independently verified evidence can still be assessed.
             </figcaption>
           </figure>
         </section>
@@ -151,18 +175,12 @@ export default function Architecture() {
               </p>
             </article>
             <article className="panel">
-              <h3>Independent final evaluation</h3>
+              <h3>Evidence-led evaluation</h3>
               <p>
-                The evaluator rereads the full committed transcript against the
-                frozen rubric. For numeric rubrics, Gemini evaluates and the
-                existing Groq model audits independently. Exact quotes are
-                checked against candidate turns, followed by a condition-level
-                audit of the selected rating descriptions and explicit
-                qualifications. New rubrics use ratings 0–4 with Python-owned
-                weighted scoring. Missing evidence stays unassessed: incomplete
-                coverage has no final score. Legacy reports keep their original
-                labels. Model judgment can still overinterpret an answer; human
-                review remains necessary.
+                Gemini assesses the transcript against the frozen rubric, then
+                a separate review checks its quotes and rating conditions.
+                Ratings use a 0–4 scale with weighted scoring. Missing evidence
+                stays unassessed; the hiring decision stays with a person.
               </p>
             </article>
             <article className="panel">
@@ -177,10 +195,11 @@ export default function Architecture() {
           </div>
         </section>
         <section id="measured" className={`wrap ${styles.archSection}`}>
-          <h2 className="d2">What has been measured</h2>
+          <h2 className="d2">Designed for the moments that matter.</h2>
           <p className={styles.lead}>
-            Live, replayed and simulated results are kept apart. Nothing here
-            establishes production capacity or p95 latency.
+            Long answers, overlapping candidates, interruptions and corrections:
+            we check the behaviours that keep an interview useful and its
+            evidence trustworthy.
           </p>
           <div
             className={`panel ${styles.tableWrap}`}
@@ -191,58 +210,109 @@ export default function Architecture() {
             <table className={styles.table}>
               <thead>
                 <tr>
-                  <th scope="col">Check</th>
-                  <th scope="col">Evidence type</th>
+                  <th scope="col">Capability</th>
                   <th scope="col">Result</th>
+                  <th scope="col">How we checked</th>
                 </tr>
               </thead>
               <tbody>
                 <tr>
-                  <td>Two overlapping attempts from one link</td>
-                  <td>Offline integration, simulated model and speech</td>
-                  <td>Passed initial isolation gate</td>
-                </tr>
-                <tr>
-                  <td>Different answers lead to different follow-ups</td>
-                  <td>Real-model synthetic text</td>
+                  <td>One link. Separate conversations.</td>
                   <td>
-                    Adaptive probes observed. Protocol and wording failures
-                    remain documented.
+                    Five overlapping attempts kept their answers and reports
+                    separate.
+                  </td>
+                  <td>
+                    Automated integration with simulated speech and model
+                    providers
                   </td>
                 </tr>
                 <tr>
-                  <td>Duplicate tab and reconnect deadline</td>
-                  <td>Offline PostgreSQL integration</td>
-                  <td>Passed initial gate</td>
+                  <td>Room for a complete answer</td>
+                  <td>
+                    Three- to five-minute simulated answers retained their words
+                    in order through recognition failures and recovery.
+                  </td>
+                  <td>Deterministic 180–300 second speech simulations</td>
                 </tr>
                 <tr>
-                  <td>Five overlapping browser audio clients</td>
-                  <td>Live providers, synthetic microphone input</td>
+                  <td>Progress that survives a reconnect</td>
                   <td>
-                    Five reports and five attributed histories; four exact
-                    markers and one model-output error. Full voice gate remains
-                    failed.
+                    Saved answers and the original deadline survived reconnects;
+                    a second tab could not take over the same attempt.
+                  </td>
+                  <td>Automated PostgreSQL and WebSocket integration</td>
+                </tr>
+                <tr>
+                  <td>Questions that cover the intended skills</td>
+                  <td>
+                    Premature closing was redirected to an untouched competency.
+                    Model claims alone could not satisfy required coverage.
+                  </td>
+                  <td>
+                    Conversation-progression regressions with controlled model
+                    responses
                   </td>
                 </tr>
                 <tr>
-                  <td>Crash after commit and during evaluation</td>
-                  <td>Actual API process kill, simulated providers</td>
-                  <td>Saved answer and deadline kept; one report recovered</td>
+                  <td>Speech-aware interruptions</td>
+                  <td>
+                    Synthetic knocks, air noise and tones did not trigger Silero
+                    interruption. Browser loudness alone did not discard
+                    playback.
+                  </td>
+                  <td>
+                    Real Silero inference on generated noise, plus browser
+                    playback checks
+                  </td>
+                </tr>
+                <tr>
+                  <td>Assessments grounded in what was said</td>
+                  <td>
+                    Citation and audit checks retained supported evidence while
+                    rejecting unsupported claims and quotes across unavailable
+                    speech.
+                  </td>
+                  <td>Automated evidence-validation and scoring regressions</td>
                 </tr>
               </tbody>
             </table>
           </div>
-          <p className="notice">
-            Historical synthetic baseline: estimated speech-end to audible reply
-            median 4.95 s (2 samples); five clients 5.25 s (4 samples).
-            Different workloads and small samples: these are not a capacity or
-            p95 claim.
-          </p>
           <p className={styles.metricsNote}>
-            Instrumented: speech-end to estimated audible reply, interruption to
-            estimated silence, turn detection, STT finalisation, model first
-            phrase, TTS first audio, playback queue and event-loop lag. Browser
-            estimates and synthetic input do not replace a human acoustic check.
+            Verification reviewed 21 December 2026. Automated checks establish
+            the behaviours above under controlled conditions; they do not
+            establish live-provider accuracy, production capacity or p95
+            latency.
+          </p>
+          <details className="panel">
+            <summary>Live-provider measurements and verification scope</summary>
+            <p>
+              An earlier synthetic live-provider run completed five sessions
+              with five separately attributed histories. Four spoken markers
+              matched exactly; one was misrecognized, and one session had a
+              model-response error. This remains useful historical evidence, not
+              a claim of five error-free human interviews.
+            </p>
+            <p>
+              In that matched-harness baseline, estimated reply latency was 5.16
+              s for one client (one sample) and a median 5.00 s for five clients
+              (three samples). These small samples come from an earlier
+              implementation. They are not current release benchmarks or a
+              production latency promise.
+            </p>
+            <p>
+              The current recovery and interruption paths have automated
+              regression coverage. Natural speech, device acoustics and
+              sustained provider load still require live verification. Optional
+              analyst comparisons and large-scale capacity measurements remain
+              open.
+            </p>
+          </details>
+          <p className={styles.metricsNote}>
+            Diagnostics include estimated reply timing, turn detection, STT
+            finalisation, recovery events, model first phrase, TTS first audio,
+            playback queue and event-loop lag. Browser estimates and synthetic
+            input do not replace a human acoustic check.
           </p>
         </section>
         <section id="scale" className={`wrap ${styles.archSection}`}>

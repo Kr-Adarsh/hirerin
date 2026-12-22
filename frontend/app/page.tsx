@@ -14,8 +14,8 @@ export default function Home() {
           <p className={styles.lead}>
             Describe the role and share one link. Candidates talk to an AI
             interviewer that follows their answers, pauses, interruptions and
-            corrections included. You get a report where every judgement links
-            back to the candidate’s own words.
+            corrections included. You get evidence-linked assessments that
+            connect each evaluated skill to the candidate’s own words.
           </p>
           <div className={`actions ${styles.actions}`}>
             <Link className="button" href="/signin">
@@ -45,22 +45,32 @@ export default function Home() {
               <h3>Set the bar</h3>
               <p>
                 Pick the role, level and time cap. Edit the evaluation criteria
-                and say what below, meeting and exceeding the bar looks like.
-                The plan is frozen when you publish, so every candidate is
+                and define five observable levels, from below to exceeding the
+                bar. The plan is frozen when you publish, so every candidate is
                 judged against the same criteria.
               </p>
               <div className={`panel ${styles.miniPanel}`}>
                 <div>
-                  <small>Below the bar</small>
+                  <small>0 · Below the bar</small>
                   <p>Relies on a check before a write.</p>
                 </div>
                 <div>
-                  <small>Meets the bar</small>
-                  <p>Uses a unique key plus provider idempotency.</p>
+                  <small>1 · Limited</small>
+                  <p>Names a key without explaining its guarantee.</p>
                 </div>
                 <div>
-                  <small>Exceeds the bar</small>
-                  <p>Also explains reconciliation after uncertain outcomes.</p>
+                  <small>2 · Partial</small>
+                  <p>
+                    Identifies an operation key; leaves enforcement unclear.
+                  </p>
+                </div>
+                <div>
+                  <small>3 · Meets the bar</small>
+                  <p>Enforces uniqueness in the database.</p>
+                </div>
+                <div>
+                  <small>4 · Exceeds the bar</small>
+                  <p>Also explains collision handling and a trade-off.</p>
                 </div>
               </div>
             </div>
@@ -149,10 +159,11 @@ export default function Home() {
         <section className={`wrap ${styles.section}`}>
           <div className={styles.measurement}>
             <div>
-              <h2 className="d2">Measured, not claimed.</h2>
+              <h2 className="d2">Built for the whole conversation.</h2>
               <p className={styles.lead}>
-                The architecture page reports what we have tested, how it was
-                tested and where it fell short.
+                Private parallel attempts. Long answers preserved through
+                recognition recovery. Assessments checked against the evidence.
+                See how we verify the behaviours behind the experience.
               </p>
               <Link className="button secondary" href="/architecture">
                 Read the architecture

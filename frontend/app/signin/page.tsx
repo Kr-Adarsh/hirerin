@@ -93,7 +93,7 @@ export default function SignIn() {
           </p>
         </section>
         <aside className={`panel ${styles.authAside}`} aria-label="Why hireRin">
-          <h2>Every judgement links back to the candidate’s own words.</h2>
+          <h2>Assessments grounded in the candidate’s own words.</h2>
           <blockquote>
             “Right, that check alone isn’t enough.{" "}
             <span className="hl">

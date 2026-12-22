@@ -17,8 +17,22 @@ def main():
             executable_path="/usr/bin/google-chrome", headless=True, args=["--no-sandbox"]
         )
         page = browser.new_page(viewport={"width": 1366, "height": 1100})
+        page.route(
+            "**/api/auth/me", lambda route: route.fulfill(status=401, json={"detail": "Not signed in"})
+        )
+        page.route(
+            "**/api/health",
+            lambda route: route.fulfill(json={"google_configured": True, "local_development_login": False}),
+        )
         page.on("pageerror", lambda e: errors.append(str(e)))
-        page.on("request", lambda r: requests.append(r.url) if "/api/" in r.url else None)
+        page.on(
+            "request",
+            lambda r: (
+                requests.append(r.url)
+                if "/api/" in r.url and not r.url.endswith(("/api/auth/me", "/api/health"))
+                else None
+            ),
+        )
         page.goto(origin + "/")
         conversation = page.get_by_role("heading", name="What was said").locator("..")
         assert conversation.locator("time").all_text_contents() == ["0:01", "0:12", "0:21", "0:35", "0:47"]
@@ -53,12 +67,19 @@ def main():
             expect(transcript).to_contain_text(text)
         for width in [1366, 768, 390]:
             page.set_viewport_size({"width": width, "height": 900})
-            for route in ["/", "/sample", "/architecture"]:
+            for route in ["/", "/sample", "/architecture", "/privacy", "/signin"]:
                 page.goto(origin + route)
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (route, width)
                 if route == "/architecture":
                     expect(page.get_by_text("A listen action stays silent", exact=False)).to_be_visible()
                     assert page.locator("figure svg").count() == 2
+                    expect(page.get_by_role("cell", name="One link. Separate conversations.")).to_be_visible()
+                    expect(
+                        page.get_by_text("Verification reviewed 21 December 2026.", exact=False)
+                    ).to_be_visible()
+                    expect(page.get_by_text("Passed initial gate", exact=False)).to_have_count(0)
+                if route == "/privacy":
+                    expect(page.get_by_text("Audio is held briefly in memory", exact=False)).to_be_visible()
                 if width == 390:
                     page.screenshot(
                         path=str(output / ((route.strip("/") or "home") + "-mobile.png")), full_page=True
