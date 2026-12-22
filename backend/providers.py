@@ -201,12 +201,22 @@ class Models:
                 (max(minimum, total), reservation),
             )
 
+    def live_request_tokens(self, messages, provider):
+        output_limit = 1024 if provider == "groq" and "gpt-oss" in self.settings.groq_model else 384
+        return max(1, len(json.dumps(messages)) // 3) + output_limit
+
+    def live_context_fits(self, provider, messages):
+        budgets = [p.tpm for name, p in self.pools.items() if name.startswith(provider + ":")]
+        return not budgets or self.live_request_tokens(messages, provider) <= max(budgets)
+
     async def stream(self, messages, provider="groq", metric=None):
         # GPT-OSS's completion limit includes reasoning. A speech-sized limit can
         # exhaust its budget before it produces even the action header.
         output_limit = 1024 if provider == "groq" and "gpt-oss" in self.settings.groq_model else 384
-        estimated = max(1, len(json.dumps(messages)) // 3) + output_limit
+        estimated = self.live_request_tokens(messages, provider)
         slot_started = time.perf_counter()
+        if metric:
+            await metric(f"{provider}_context_estimated_tokens", estimated)
         async with self.slot(provider, estimated) as (pool, key, reservation):
             if metric:
                 await metric(f"{provider}_slot_wait_ms", (time.perf_counter() - slot_started) * 1000)

@@ -18,7 +18,7 @@ def short_deadline(monkeypatch):
     monkeypatch.setattr("backend.app.VoiceSession", session)
 
 
-@pytest.mark.parametrize("prefix", ["", '{"action":', '{"action":"probe"}An unfinished'])
+@pytest.mark.parametrize("prefix", ["", '{"action":', '{"action":"probe","answer_decision":"probe","unresolved_aspect":"uncertain result","decision_reason":"Failure recovery remains untested."}An unfinished'])
 def test_unspoken_primary_stall_falls_back_once_and_closes_stream(client, monkeypatch, prefix):
     short_deadline(monkeypatch)
     calls, closed = [], []
@@ -31,7 +31,7 @@ def test_unspoken_primary_stall_falls_back_once_and_closes_stream(client, monkey
                 if prefix:
                     yield prefix
                 await asyncio.Event().wait()
-            yield '{"action":"probe"}How would you recover an uncertain result?'
+            yield '{"action":"probe","answer_decision":"probe","unresolved_aspect":"uncertain result","decision_reason":"Failure recovery remains untested."}How would you recover an uncertain result?'
         finally:
             closed.append(provider)
 
@@ -68,7 +68,7 @@ def test_audible_primary_response_never_switches_to_fallback(client, monkeypatch
 
     async def stream(messages, provider="groq", metric=None):
         calls.append(provider)
-        yield '{"action":"probe"}What happens on retry? '
+        yield '{"action":"probe","answer_decision":"probe","unresolved_aspect":"uncertain result","decision_reason":"Failure recovery remains untested."}What happens on retry? '
         raise ProviderError("model_stream_failed")
 
     monkeypatch.setattr(client.app.state.models, "stream", stream)
@@ -78,10 +78,10 @@ def test_audible_primary_response_never_switches_to_fallback(client, monkeypatch
         heard(ws)
         answer(ws, "A unique database key.", "partial-response")
         events = []
-        while not events or events[-1]["type"] != "error":
+        while not events or events[-1]["type"] != "response_delay":
             events.append(ws.receive_json())
         assert any(e["type"] == "audio" for e in events)
-        assert [e["type"] for e in events][-2:] == ["clear", "error"]
+        assert [e["type"] for e in events][-2:] == ["clear", "response_delay"]
         ws.send_json({"type": "end"})
         while ws.receive_json()["type"] != "completed":
             pass
@@ -125,14 +125,14 @@ def test_stalled_fallback_is_also_bounded_and_keeps_saved_answer(client, monkeyp
         heard(ws)
         answer(ws, "A stable database key.", "saved-before-two-stalls")
         events = []
-        while not events or events[-1]["type"] != "error":
+        while not events or events[-1]["type"] != "response_delay":
             events.append(ws.receive_json())
         assert events[-1]["code"] == "live_first_phrase_timeout"
         assert not any(e["type"] == "audio" for e in events)
         ws.send_json({"type": "end"})
         while ws.receive_json()["type"] != "completed":
             pass
-    assert calls == ["groq", "gemini"] and sorted(closed) == ["gemini", "groq"]
+    assert calls == ["groq", "gemini", "gemini"] and sorted(closed) == ["gemini", "gemini", "groq"]
     assert (
         len(
             query(
@@ -196,7 +196,7 @@ def test_unspoken_primary_action_cannot_mutate_coverage_before_fallback_listens(
     async def stream(messages, provider="groq", metric=None):
         providers.append(provider)
         if provider == "groq":
-            yield '{"action":"move_on","objective_id":"reliable-writes","covered_question_ids":["natural"]}'
+            yield '{"action":"move_on","objective_id":"reliable-writes","answer_decision":"advance","decision_reason":"Advance after the saved answer.","covered_question_ids":["natural"]}'
             await asyncio.sleep(0.03)
             raise ProviderError("model_stream_failed")
         yield '{"action":"listen","objective_id":"reliable-writes"}'

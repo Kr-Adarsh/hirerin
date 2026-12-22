@@ -18,6 +18,7 @@ def main():
     commands = []
     mic_events = []
     connections = 0
+    sockets = []
     deadline = (datetime.now(UTC) + timedelta(minutes=5)).isoformat()
     output = Path("tests/artifacts/redesign")
     output.mkdir(parents=True, exist_ok=True)
@@ -59,6 +60,7 @@ def main():
             )
 
         def socket(ws):
+            sockets.append(ws)
             nonlocal connections
             connections += 1
             connection = connections
@@ -242,6 +244,29 @@ def main():
         expect(status).to_have_text("Microphone muted")
         page.get_by_role("button", name="Unmute", exact=True).click()
         expect(status).to_have_text("Listening to you")
+        warnings = [
+            {"type": "speech_notice", "message": "Synthetic transient speech notice."},
+            {
+                "type": "error",
+                "code": "synthetic_retry",
+                "message": "Synthetic transient service warning.",
+                "retryable": True,
+            },
+            {
+                "type": "response_delay",
+                "message": "Synthetic answer saved; response delayed.",
+                "retryable": True,
+            },
+        ]
+        for warning in warnings:
+            sockets[-1].send(json.dumps(warning))
+            expect(page.get_by_text(warning["message"], exact=False)).to_be_visible()
+        page.wait_for_timeout(5250)
+        for warning in warnings:
+            expect(page.get_by_text(warning["message"], exact=False)).to_have_count(0)
+        expect(page.get_by_role("button", name="Retry Rin’s response")).to_be_visible()
+        page.get_by_role("button", name="Retry Rin’s response").click()
+        expect(page.get_by_text("Synthetic transient service warning.", exact=False)).to_have_count(0)
         page.get_by_role("button", name="End interview", exact=True).click()
         page.get_by_role("button", name="Finish & save").click()
         expect(page.get_by_role("heading", name="Your interview has been saved.")).to_be_visible()

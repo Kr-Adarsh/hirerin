@@ -254,18 +254,58 @@ def test_missing_evidence_never_becomes_a_zero():
 
 
 def test_interrupted_closing_followed_by_spoken_repeat_never_reopens_questions(client, monkeypatch):
+    from backend.models import CompletionAudit
+    from tests.test_adaptive_completion import supported_audit
+
     _, share = published(client)
     attempt = consent(client, share)
     calls = []
 
     async def closing(messages, provider="groq", metric=None):
         calls.append(True)
-        yield '{"action":"finish","objective_id":"reliable-writes"}\nThank you for your time. Your interview is complete.'
+        context = json.loads(messages[1]["content"])
+        yield (
+            json.dumps(
+                {
+                    "action": "finish",
+                    "answer_decision": "advance",
+                    "decision_reason": "All published targets are supported in the fixture.",
+                    "objective_id": "reliable-writes",
+                    "completion_review": [
+                        {
+                            "competency_id": "reliable-writes",
+                            "disposition": "sufficient",
+                            "answer_ids": [
+                                next(
+                                    t["id"]
+                                    for t in reversed(context["recent_transcript"])
+                                    if t["speaker"] == "candidate"
+                                )
+                            ],
+                            "reason": "The answer covers concurrency safety, provider idempotency and uncertain-outcome reconciliation.",
+                        }
+                    ],
+                }
+            )
+            + "\nThank you for your time. Your interview is complete."
+        )
 
     monkeypatch.setattr(client.app.state.models, "stream", closing)
+    original_structured = client.app.state.models.structured
+
+    async def review_completion(messages, schema, **kwargs):
+        if schema is CompletionAudit:
+            return supported_audit(json.loads(messages[1]["content"]))
+        return await original_structured(messages, schema, **kwargs)
+
+    monkeypatch.setattr(client.app.state.models, "structured", review_completion)
     with socket(client, share) as ws:
         heard(ws)
-        answer(ws, "A unique database key and provider reconciliation.", "answer-before-close")
+        answer(
+            ws,
+            "An atomic unique database key prevents races, a stable provider idempotency key prevents double charges, and reconciliation resolves uncertain provider outcomes.",
+            "answer-before-close",
+        )
         while True:
             event = ws.receive_json()
             if event["type"] == "phrase":

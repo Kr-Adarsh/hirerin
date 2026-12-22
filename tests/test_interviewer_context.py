@@ -87,9 +87,9 @@ def test_probe_progress_counts_distinct_answered_delivered_questions_and_labels_
     result = context(turns)
     assert result["answered_probes"] == {"analysis": 1}
     by_id = {t["turn_id"]: t for t in result["objective_history"]}
-    assert by_id["partial"]["heard_text"] == (
-        "[Playback interrupted; wording generated, not fully confirmed heard] Invented unheard suffix"
-    )
+    assert next(
+        t["text"] for t in result["recent_transcript"] + result["older_excerpts"] if t["id"] == "partial"
+    ) == ("[Playback interrupted; wording generated, not fully confirmed heard] Invented unheard suffix")
     assert "unheard" not in by_id
     assert by_id["q1"]["answered_by"] == ["a1"]
     assert by_id["pending"]["answered_by"] == []
@@ -143,7 +143,7 @@ def test_configured_depth_limits_a_probe_run_without_consuming_repeats_or_interr
         turn("new", "interviewer", "How would you communicate this uncertainty?", action="move_on"),
         turn("e", "candidate", "I would explain the remaining range."),
     ]
-    assert question_progress(plan(), turns)[2]["count"] == 0
+    assert question_progress(plan(), turns)[2]["count"] == 2
     assert "probe" in boundaries({**state, "probe_budget_remaining": 1})["permitted_actions"]
 
 

@@ -423,7 +423,13 @@ async def test_rotation_preserves_inflight_endpoint_decision_and_speech_cancels_
 
     class RotatingCapture:
         def __init__(self):
-            self.voice_record = {"capture_id": "c1", "state": "open", "start_sample": 0, "end_sample": 0, "events": []}
+            self.voice_record = {
+                "capture_id": "c1",
+                "state": "open",
+                "start_sample": 0,
+                "end_sample": 0,
+                "events": [],
+            }
 
         def feed(self, frame):
             pass
@@ -445,7 +451,9 @@ async def test_rotation_preserves_inflight_endpoint_decision_and_speech_cancels_
     async def on_result(text, metadata):
         answers.append((text, metadata))
 
-    speech = SpeechInput(Settings(smart_turn_enabled=True), noop, on_result, noop, noop, vad=VAD(), endpoint=SlowEndpoint())
+    speech = SpeechInput(
+        Settings(smart_turn_enabled=True), noop, on_result, noop, noop, vad=VAD(), endpoint=SlowEndpoint()
+    )
     speech.capture = RotatingCapture()
     speech.in_speech = False
     speech.version = 1
@@ -629,27 +637,46 @@ async def test_qualification_ids_reconciled_evidence_retained_narrative_and_clea
     )
     assert first_report.assessments[0].evidence[0].quote == "I would enforce a database unique key."
     # Check deterministic qual_1 resolution in scoped_audit and evidence reconciliation.
-    candidate_exact = turn("ans", "I would enforce a database unique key. I reconcile timeouts with a job.")
+    candidate_exact = turn(
+        "ans",
+        "I would enforce a database unique key. I pass the same idempotency key to the provider. I reconcile timeouts with a job.",
+    )
     audit = EvidenceAudit(
         checks=[
             AuditCheck(
                 target="criterion",
+                reviewed_turn_ids=["ans"],
                 identity=frozen.competencies[0].id,
                 description=frozen.competencies[0].meets,
-                reviewed_turn_ids=["ans"],
                 conditions=[
                     ConditionEvidence(
-                        condition="reconciles external timeouts",
+                        condition="Uses a durable unique key or atomic write",
                         basis="direct",
                         evidence=[
+                            Evidence(
+                                turn_id="ans",
+                                quote="I would enforce a database unique key.",
+                                supports="Explains durable uniqueness.",
+                            )
+                        ],
+                    ),
+                    ConditionEvidence(
+                        condition="provider idempotency to make retries safe",
+                        basis="direct",
+                        evidence=[
+                            Evidence(
+                                turn_id="ans",
+                                quote="I pass the same idempotency key to the provider.",
+                                supports="Explains provider idempotency.",
+                            ),
                             Evidence(
                                 turn_id="ans",
                                 quote="I reconcile timeouts with a job.",
                                 supports="Shows timeout reconciliation.",
                                 kind="supporting",
-                            )
+                            ),
                         ],
-                    )
+                    ),
                 ],
             ),
             AuditCheck(
@@ -681,7 +708,9 @@ async def test_qualification_ids_reconciled_evidence_retained_narrative_and_clea
     )
     assert retained.summary == "Strong idempotency design with clear reconciliation."
     assert retained.strengths == ["Database unique constraint prevents duplicates."]
-    assert any("Unresolved qualification Two years working with PostgreSQL" in r for r in retained.needs_review)
+    assert any(
+        "Unresolved qualification Two years working with PostgreSQL" in r for r in retained.needs_review
+    )
 
     # Verify repaired Pass-1 errors stay out of needs_review and clean disruptions don't escalate.
     calls = {"n": 0}

@@ -402,7 +402,9 @@ def test_optional_brief_introduction_is_offered_before_questions(client):
     assert "You can skip ahead" in welcome_text(eligible_long)
 
     login(client)
-    for duration, expected_seconds, expect_optional in [(600, 120, True), (600, 541, True)]:
+    # New plans retain the shared conversational reserve; historical frozen
+    # plans above still exercise the older, tighter welcome conditions.
+    for duration, expected_seconds, expect_optional in [(600, 120, True), (600, 480, True)]:
         plan = client.get("/api/seed").json()
         plan["duration_seconds"] = duration
         plan["questions"][0]["expected_seconds"] = expected_seconds

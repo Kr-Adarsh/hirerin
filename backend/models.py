@@ -8,6 +8,11 @@ def identifier():
     return uuid4().hex
 
 
+def conversation_reserve_seconds(duration_seconds):
+    """Planning headroom for transitions and thinking, never a per-answer timer."""
+    return min(120, duration_seconds // 5)
+
+
 class Model(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -30,7 +35,12 @@ class Question(Model):
     id: str = Field(default_factory=identifier, min_length=1, max_length=64)
     text: str = Field(min_length=1, max_length=1000)
     verbatim: bool = False
-    expected_seconds: int = Field(default=90, ge=10, le=1800)
+    expected_seconds: int = Field(
+        default=90,
+        ge=10,
+        le=1800,
+        description="Estimate the time to ask and answer this question from its scope and difficulty; do not divide the interview cap between questions. Exclude adaptive follow-ups and shared conversational reserve.",
+    )
     competency_ids: list[str] = Field(default_factory=list, max_length=12)
 
 
@@ -74,11 +84,23 @@ class Plan(Model):
 
     def publish_warnings(self):
         required = sum(q.expected_seconds for q in self.questions)
-        return (
-            ["Required questions exceed the time budget. Shorten the plan or increase its duration."]
-            if required > self.duration_seconds
-            else []
-        )
+        if required > self.duration_seconds:
+            return ["Required questions exceed the time budget. Shorten the plan or increase its duration."]
+        if (
+            self.questions
+            and required + conversation_reserve_seconds(self.duration_seconds) > self.duration_seconds
+        ):
+            return [
+                "Required questions leave too little time for thinking and transitions. Shorten the required plan or increase the time cap."
+            ]
+        return []
+
+
+class CompletionReview(Model):
+    competency_id: str
+    disposition: Literal["sufficient", "exhausted", "declined", "open"]
+    answer_ids: list[str] = Field(default_factory=list, max_length=4)
+    reason: str = Field(min_length=12, max_length=240)
 
 
 class LiveAction(Model):
@@ -88,6 +110,12 @@ class LiveAction(Model):
     covered_question_ids: list[str] = Field(default_factory=list)
     input_relation: Literal["answer", "continuation", "repeat", "recovery", "other"] = "answer"
     wait_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    completion_review: list[CompletionReview] = Field(default_factory=list, max_length=12)
+    continuation_question: str = Field(default="", max_length=500)
+    assessment_anchor: Literal["expectation", "meets", "exceeds"] | None = None
+    answer_decision: Literal["clarify", "probe", "advance"] | None = None
+    unresolved_aspect: str = Field(default="", max_length=180)
+    decision_reason: str = Field(default="", max_length=240)
 
 
 class DraftPlan(Plan):
@@ -189,6 +217,23 @@ class ConditionEvidence(Model):
         default=False,
         description="True only after verifying the quoted claim does not depend on missing speech, cut boundaries, or an unfinished correction.",
     )
+
+
+class CompletionTargetCheck(Model):
+    competency_id: str
+    anchor: Literal["expectation", "meets", "exceeds"]
+    disposition: Literal["supported", "ceiling", "declined", "unavailable"]
+    conditions: list[ConditionEvidence] = Field(min_length=1, max_length=12)
+    question_ids: list[str] = Field(default_factory=list, max_length=6)
+
+
+class CompletionAudit(Model):
+    decision: Literal["continue", "finish"]
+    competency_id: str | None = None
+    anchor: Literal["expectation", "meets", "exceeds"] | None = None
+    question: str = Field(default="", max_length=500)
+    reason: str = Field(min_length=12, max_length=600)
+    checks: list[CompletionTargetCheck] = Field(default_factory=list, max_length=36)
 
 
 class AuditCheck(Model):

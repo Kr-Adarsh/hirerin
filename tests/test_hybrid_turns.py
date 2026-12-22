@@ -65,6 +65,11 @@ class Harness:
             action = self.actions.pop(0)
             if isinstance(action, Exception):
                 raise action
+            action = dict(action)
+            if action["action"] not in {"wait", "listen", "repeat"}:
+                action.setdefault("answer_decision", "probe" if action["action"] == "probe" else "clarify" if action["action"] == "clarify" else "advance")
+                action.setdefault("unresolved_aspect", "verification of the described outcome")
+                action.setdefault("decision_reason", "The fixture tests the next local evidence opportunity.")
             yield json.dumps(action) + "\n"
             if action["action"] == "listen":
                 raise AssertionError("listen must close upstream before reading speech")
@@ -324,13 +329,15 @@ def test_recognition_failure_does_not_become_candidate_silence(client, monkeypat
         assert "provider_error:" + code in recorded
 
 
-def test_model_failure_retains_input_and_does_not_automatically_reconsider_it(client, monkeypatch):
+def test_model_failure_retries_within_budget_then_retains_input_without_silence_reconsideration(
+    client, monkeypatch
+):
     harness = Harness(
         client,
         monkeypatch,
         [0.42],
         ["A completed but uncertain-sounding explanation."],
-        [ProviderError("minute_quota")],
+        [ProviderError("minute_quota"), ProviderError("minute_quota")],
     )
     _, share = published(client)
     attempt = consent(client, share)
@@ -345,7 +352,7 @@ def test_model_failure_retains_input_and_does_not_automatically_reconsider_it(cl
 
         client.portal.call(blocked)
         tick(client, session, 60)
-        assert len(harness.calls) == 1
+        assert len(harness.calls) == 2
         row = query(
             client, "SELECT * FROM turns WHERE attempt_id=%s AND speaker='candidate'", (attempt["id"],)
         )[0]
@@ -374,10 +381,10 @@ def test_resumed_speech_cancels_obsolete_semantic_decision_and_merges_pending_in
             except asyncio.CancelledError:
                 cancelled.set()
                 await release.wait()
-            yield '{"action":"probe"}\n'
+            yield '{"action":"probe","answer_decision":"probe","unresolved_aspect":"verification after recovery","decision_reason":"The fixture needs an outcome verification."}\n'
             yield "This obsolete question must never be heard."
         else:
-            yield '{"action":"probe"}\n'
+            yield '{"action":"probe","answer_decision":"probe","unresolved_aspect":"verification after recovery","decision_reason":"The fixture needs an outcome verification."}\n'
             yield "What would you verify after recovery?"
 
     monkeypatch.setattr(client.app.state.models, "stream", stream)

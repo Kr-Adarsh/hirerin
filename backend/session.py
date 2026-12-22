@@ -12,13 +12,15 @@ from backend.controller import (
     INTRODUCTION,
     WELCOME_PREFIX,
     action_stream,
+    conversation_facts,
     live_context,
-    question_progress,
+    route_event,
     welcome_text,
 )
 from backend.conversation import exposed, question_context, recovery_only
-from backend.coverage import next_requirement, opportunities, requested_end, targeted_question
+from backend.coverage import targeted_question
 from backend.db import Conflict, digest, now
+from backend.exploration import ProgressionError, followup_lineage
 from backend.models import AnalysisInput, AnalysisResult, LiveAction, Plan, identifier
 from backend.providers import ProviderError
 from backend.voice import SpeechInput
@@ -312,13 +314,27 @@ class VoiceSession:
         self.quiet_blocked = True
         await self.metric("speech_unavailable_notice", 1)
         target = self.answer_question_id or self.listening_target
+        incident = (
+            await self.store.begin_recovery(self.attempt_id, self.owner, target)
+            if code == "speech_unavailable"
+            else None
+        )
         can_prompt = (
             code == "speech_unavailable"
             and not self.ending
             and not self.closed
             and self.recovery_prompted_target != target
             and not (self.input and getattr(self.input, "busy", False))
+            and not (incident and incident.get("resolved"))
         )
+        previous_incident = await self.store.one(
+            """SELECT id FROM turns WHERE attempt_id=%s AND metadata->>'recovery_prompt'='true'
+            AND metadata->>'recovery_target'=%s LIMIT 1""",
+            (self.attempt_id, target),
+        )
+        if previous_incident:
+            can_prompt = False
+            self.recovery_prompted_target = target
         message = (
             "Some audio could not be captured. Please briefly repeat what you wanted to share."
             if can_prompt
@@ -459,6 +475,10 @@ class VoiceSession:
 
     async def respond(self, generation, repeat=False, control=None):
         started = time.monotonic()
+        last_candidate = None
+        event = "explicit_repeat" if repeat else control or "candidate_answer"
+        if control in {"crash_resume", "generation_retry"}:
+            control = None
         try:
             attempt = await self.store.attempt(self.attempt_id)
             if not attempt or attempt["status"] != "active":
@@ -509,32 +529,17 @@ class VoiceSession:
                     and (qid := required_id(plan, t))
                 )
             )
-            committed_ledger = opportunities(plan, turns)
-            ledger = opportunities(plan, turns, include_pending=True)
-            addressed = ledger["covered_questions"]
-            # Ignore persisted/model-only claims; repair this cache from transcript facts.
-            await self.store.execute(
-                "UPDATE attempts SET covered_questions=%s WHERE id=%s AND owner_id=%s",
-                (Jsonb(committed_ledger["covered_questions"]), self.attempt_id, self.owner),
-            )
-            attempt["covered_questions"] = committed_ledger["covered_questions"]
-            requirement = next_requirement(plan, addressed + no_response, ledger["elicited_competencies"])
-            unanswered = [q for q in plan.questions if q.id not in addressed + no_response]
             objective = attempt["current_objective"] or plan.competencies[0].id
-            _, _, probe_run = question_progress(plan, turns)
-            used = probe_run["count"] if probe_run["objective_id"] == objective else 0
             state = {
-                "coverage_authoritative": True,
-                "elicited_competencies": ledger["elicited_competencies"],
-                "mandatory_pending": bool(requirement),
-                "candidate_requested_end": bool(last_candidate and requested_end(last_candidate["text"])),
-                "probe_budget_remaining": max(0, plan.follow_up_depth - used),
+                "event": event,
+                "conversation": conversation_facts(turns),
+                "plan": plan.model_dump(),
                 "attempt_id": self.attempt_id,
                 "plan_version_id": attempt["plan_version_id"],
                 "revision": attempt["revision"],
                 "source_turn_id": attempt["pending_turn_id"],
                 "objective_id": objective,
-                "covered_questions": addressed,
+                "covered_questions": [],
                 "unanswered_required_ids": no_response,
                 "silence_event": (
                     "partial_answer_after_checkin"
@@ -549,7 +554,7 @@ class VoiceSession:
                     and not control
                 ),
                 "remaining_seconds": remaining,
-                "required_question_id": unanswered[0].id if unanswered else None,
+                "required_question_id": None,
                 "provisional_required_id": addressable,
                 "permitted_actions": [],
                 "welcoming": self.welcoming,
@@ -558,47 +563,30 @@ class VoiceSession:
             graph_started = time.monotonic()
             state = await self.graph.ainvoke(state, {"configurable": {"thread_id": self.attempt_id}})
             await self.metric("response_graph_ms", (time.monotonic() - graph_started) * 1000)
-            if self.welcoming:
-                state["permitted_actions"] = [
-                    a for a in state["permitted_actions"] if a not in {"probe", "move_on"}
-                ]
-            if state.get("candidate_requested_end") and "finish" not in state["permitted_actions"]:
-                state["permitted_actions"].append("finish")
-            previous = next((t for t in reversed(turns) if t["speaker"] == "interviewer"), None)
+            if control == "speech_gap" and state["route"] != "speech_recovery":
+                control = None
+            # The graph derives progression and replay eligibility from this fresh
+            # PostgreSQL snapshot. Persist only its derived coverage cache here.
+            await self.store.execute(
+                "UPDATE attempts SET covered_questions=%s WHERE id=%s AND owner_id=%s",
+                (Jsonb(state["committed_coverage"]), self.attempt_id, self.owner),
+            )
+            attempt["covered_questions"] = state["committed_coverage"]
+            unanswered = [q for q in plan.questions if q.id in state["unanswered_questions"]]
+            required = unanswered[0] if unanswered else None
+            requirement = state["mandatory_requirement"]
+            state["required_question_id"] = required.id if required else None
             repeated = next(
                 (
                     t
                     for t in reversed(turns)
-                    if t["speaker"] == "interviewer" and t["metadata"].get("action") != "wait"
+                    if t["speaker"] == "interviewer"
+                    and t["metadata"].get("action") in {"ask", "probe", "move_on", "clarify", "finish"}
                 ),
-                previous,
+                None,
             )
-            state["repeat_turn"] = (
-                {
-                    "text": repeated["text"].removeprefix(INTRODUCTION + " "),
-                    "metadata": repeated["metadata"],
-                    "delivery": repeated["delivery"],
-                }
-                if repeated
-                else None
-            )
-            # Replay a question already persisted before a crash. Never invent recovered audio.
-            replay = (
-                previous
-                if (
-                    previous
-                    and previous["text"]
-                    and (not last_candidate or previous["sequence"] > last_candidate["sequence"])
-                )
-                else None
-            )
-            if repeat and repeated:
-                replay = repeated
-            # A saved closing is a terminal progression decision. Interrupting
-            # its playback or asking to hear it again must not reopen questioning.
-            if previous and previous["metadata"].get("action") == "finish":
-                replay = previous
-            required = unanswered[0] if unanswered else None
+            state["repeat_turn"] = repeated
+            replay = next((t for t in turns if t["id"] == state.get("replay_id")), None)
             fixed = None
             self.current_control = control
             if control == "welcome":
@@ -675,6 +663,7 @@ class VoiceSession:
             ):
                 analysis = {**analysis, "suggested_probe": None, "open_questions": [], "historical": True}
             messages = live_context(attempt, turns, state, analysis)
+            state["completion_review_timeout"] = self.settings.model_timeout
             await self.metric("response_context_ms", (time.monotonic() - started) * 1000)
 
             async def produce():
@@ -694,18 +683,56 @@ class VoiceSession:
                             # Bound silence before any speakable phrase, including
                             # a stream that keeps sending metadata or a partial header.
                             async with asyncio.timeout(min(5, self.settings.model_timeout)) as deadline:
+                                initial_deadline = deadline.when()
+
+                                async def progressing():
+                                    await first_token()
+                                    # A provider that starts near the startup limit
+                                    # gets a bounded framing window, never an
+                                    # unlimited extension for trickled metadata.
+                                    framing = min(2, self.settings.model_timeout)
+                                    deadline.reschedule(
+                                        max(
+                                            initial_deadline,
+                                            min(
+                                                initial_deadline + framing,
+                                                asyncio.get_running_loop().time() + framing,
+                                            ),
+                                        )
+                                    )
+
+                                attempt_messages = messages
+                                if state.get("generation_feedback"):
+                                    attempt_messages = [
+                                        {
+                                            **messages[0],
+                                            "content": messages[0]["content"]
+                                            + "\nBackend correction for this saved answer: "
+                                            + state["generation_feedback"],
+                                        },
+                                        messages[1],
+                                    ]
                                 async with contextlib.aclosing(
                                     action_stream(
                                         self.models,
-                                        messages,
+                                        attempt_messages,
                                         state,
                                         plan,
                                         provider=provider,
-                                        on_token=first_token,
+                                        on_token=progressing,
                                         metric=self.metric,
                                     )
                                 ) as stream:
                                     async for kind, value in stream:
+                                        if kind == "completion_review":
+                                            # Only this explicit bounded phase may
+                                            # extend the normal first-phrase budget.
+                                            deadline.reschedule(
+                                                asyncio.get_running_loop().time()
+                                                + self.settings.model_timeout
+                                                + 0.1
+                                            )
+                                            continue
                                         if kind == "action":
                                             pending_action = value
                                             continue
@@ -721,27 +748,59 @@ class VoiceSession:
                                     if pending_action and pending_action.action == "listen":
                                         await queue.put(("action", pending_action))
 
-                        try:
-                            await generate("groq")
-                        except (ProviderError, TimeoutError) as failure:
-                            exc = (
-                                failure
-                                if isinstance(failure, ProviderError)
-                                else ProviderError("live_first_phrase_timeout")
-                            )
-                            if isinstance(failure, TimeoutError):
-                                await self.metric("live_first_phrase_timeout", 1)
-                            if spoken or not any(p.startswith("gemini:") for p in self.models.pools):
-                                raise exc
-                            await self.metric("live_model_fallback", 1)
-                            log.warning("live_model_fallback code=%s", exc.code)
-                            # Fallback is allowed only before any phrase has entered playback.
-                            try:
-                                await generate("gemini")
-                            except TimeoutError:
-                                await self.metric("live_first_phrase_timeout", 1)
-                                raise ProviderError("live_first_phrase_timeout") from None
+                        providers = (
+                            ["groq", "gemini", "gemini"]
+                            if any(p.startswith("gemini:") for p in self.models.pools)
+                            else ["groq", "groq"]
+                        )
+                        fits = getattr(self.models, "live_context_fits", None)
+                        if fits and not fits("groq", messages) and providers[1] == "gemini":
+                            providers = ["gemini", "gemini"]
+                            await self.metric("live_context_routed_to_gemini", 1)
+                        async with asyncio.timeout(
+                            min(2 * self.settings.model_timeout + 1, max(1, remaining))
+                        ):
+                            for index, provider in enumerate(providers):
+                                try:
+                                    for correction in range(2):
+                                        try:
+                                            await generate(provider)
+                                            break
+                                        except ProgressionError as decision:
+                                            await self.metric("progression_correction:" + decision.code, 1)
+                                            if correction or spoken:
+                                                raise ProviderError("response_delayed") from decision
+                                    if index:
+                                        await self.metric("response_recovery_success", 1)
+                                    break
+                                except (ProviderError, TimeoutError) as failure:
+                                    exc = (
+                                        failure
+                                        if isinstance(failure, ProviderError)
+                                        else ProviderError("live_first_phrase_timeout")
+                                    )
+                                    await self.metric("response_attempt_error:" + exc.code, 1)
+                                    if isinstance(failure, TimeoutError):
+                                        await self.metric("live_first_phrase_timeout", 1)
+                                    if spoken or index == len(providers) - 1:
+                                        raise exc
+                                    if index == 0 and providers[1] != provider:
+                                        await self.metric("live_model_fallback", 1)
+                                    else:
+                                        # Never retry deterministic per-request or
+                                        # exhausted-account limits on the same provider.
+                                        if exc.code in {"context_budget", "daily_quota", "not_configured"}:
+                                            raise exc
+                                        await self.metric("response_saved_answer_retry", 1)
+                                    log.warning(
+                                        "response_recovery provider=%s code=%s attempt=%s",
+                                        provider,
+                                        exc.code,
+                                        index + 1,
+                                    )
                     await queue.put(("end", None))
+                except TimeoutError:
+                    await queue.put(("error", ProviderError("response_delayed")))
                 except ProviderError as exc:
                     await queue.put(("error", exc))
                 except asyncio.CancelledError:
@@ -847,6 +906,30 @@ class VoiceSession:
                                     await self.input_state("collecting")
                                     self.quiet_limit = action.wait_seconds or self.settings.thinking_seconds
                                     return
+                                if action.answer_decision:
+                                    review = {
+                                        "decision": action.answer_decision,
+                                        "aspect": action.unresolved_aspect,
+                                        "reason": action.decision_reason,
+                                        "objective_id": (state.get("answer_context") or {}).get(
+                                            "objective_id"
+                                        ),
+                                        "question_id": last_candidate["metadata"].get("answer_to_turn_id"),
+                                        "lineage_id": (state.get("answer_context") or {}).get("lineage_id"),
+                                        "answer_hash": digest(last_candidate["text"]),
+                                        "source": state.get("answer_decision_source", "backend"),
+                                    }
+                                    await self.store.execute(
+                                        "UPDATE turns SET metadata=metadata||%s WHERE id=%s AND attempt_id IN (SELECT id FROM attempts WHERE id=%s AND owner_id=%s AND lease_until>now() AND status='active' AND revision=%s)",
+                                        (
+                                            Jsonb({"answer_review": review}),
+                                            last_candidate["id"],
+                                            self.attempt_id,
+                                            self.owner,
+                                            attempt["revision"],
+                                        ),
+                                    )
+                                    await self.metric("answer_decision:" + action.answer_decision, 1)
                                 if not kind and action.action not in {"wait", "repeat", "clarify"}:
                                     await self.mark_addressed(attempt, addressable, technical)
                                     await self.metric("semantic_complete", 1)
@@ -885,14 +968,52 @@ class VoiceSession:
                             accumulated,
                             generation,
                             {
+                                "replay_kind": "explicit_repeat"
+                                if repeat or action.action == "repeat"
+                                else "speech_recovery"
+                                if control == "speech_gap"
+                                else "crash_resume"
+                                if replay
+                                else "generation_retry"
+                                if event == "generation_retry"
+                                else "generated",
+                                "trigger": event,
+                                "replay_of": (replay["metadata"].get("replay_of") or replay["id"])
+                                if replay
+                                else None,
+                                "source_answer": (
+                                    replay["metadata"].get("source_answer")
+                                    if replay
+                                    else {
+                                        "id": last_candidate["id"],
+                                        "hash": digest(last_candidate["text"]),
+                                        "voice_revision": last_candidate["metadata"].get("voice_revision", 0),
+                                    }
+                                    if last_candidate
+                                    else None
+                                ),
+                                "recovery_incident_id": identifier()
+                                if control == "speech_gap"
+                                else (replay["metadata"].get("recovery_incident_id") if replay else None),
+                                "recovery_target": self.answer_question_id or self.listening_target
+                                if control == "speech_gap"
+                                else None,
                                 "welcome": control == "welcome"
                                 or bool(replay and replay["metadata"].get("welcome")),
                                 "action": action.action,
                                 "objective_id": action.objective_id,
                                 "required_question_id": action.required_question_id,
                                 "silence_checkin": self.current_control == "checkin",
-                                "recovery_prompt": self.current_control == "speech_gap",
+                                "recovery_prompt": self.current_control == "speech_gap"
+                                or bool(replay and replay["metadata"].get("recovery_prompt")),
                                 "wait_seconds": action.wait_seconds,
+                                "question_lineage_id": followup_lineage(state, action),
+                                "assessment_anchor": action.assessment_anchor,
+                                "unresolved_aspect": action.unresolved_aspect,
+                                "decision_reason": action.decision_reason,
+                                "finish_guard": state.get("finish_guard"),
+                                "completion_review": [r.model_dump() for r in action.completion_review],
+                                "completion_audit": state.get("completion_audit"),
                                 "assessment_opportunity_for": requirement["assessment_opportunity_for"]
                                 if requirement
                                 and action.action == "ask"
@@ -994,7 +1115,21 @@ class VoiceSession:
                 producer.cancel()
                 await asyncio.gather(producer, return_exceptions=True)
         except ProviderError as exc:
-            await self.error(exc)
+            if last_candidate:
+                await self.interrupt()
+                self.quiet_blocked = True
+                await self.metric("provider_error:" + exc.code, 1)
+                await self.metric("response_recovery_exhausted", 1)
+                await self.send(
+                    {
+                        "type": "response_delay",
+                        "code": exc.code,
+                        "retryable": True,
+                        "message": "Your answer is saved. Rin is taking longer to respond. You do not need to repeat it.",
+                    }
+                )
+            else:
+                await self.error(exc)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -1244,35 +1379,39 @@ class VoiceSession:
             self.listening_target = technical["id"] if technical else None
             turns = [t for t in turns if not t["metadata"].get("superseded_by_continuation")]
             previous = turns[-1] if turns else None
+            resume_route = route_event({"event": "crash_resume", "conversation": turns})
+            resume_candidate = next((t for t in reversed(turns) if t["speaker"] == "candidate"), None)
             resume_recognition = bool(
-                previous
-                and previous["speaker"] == "candidate"
-                and previous["metadata"].get("voice_answer_id")
+                resume_route["route"] == "resume_answer"
+                and resume_candidate
+                and resume_candidate["metadata"].get("voice_answer_id")
                 and (
-                    previous["metadata"].get("completion_state") == "recognizing"
-                    or previous["metadata"].get("continuation_incomplete")
+                    resume_candidate["metadata"].get("completion_state") == "recognizing"
+                    or resume_candidate["metadata"].get("continuation_incomplete")
                 )
                 and hasattr(self.input, "restore")
             )
             if resume_recognition:
-                self.input.restore(previous)
+                self.input.restore(resume_candidate)
                 if hasattr(self.input, "begin_restatement"):
                     await self.input.begin_restatement()
                 await self.speech_notice("speech_connection_lost")
             resume_held = resume_recognition or bool(
-                previous
-                and previous["speaker"] == "candidate"
-                and previous["metadata"].get("completion_state") == "held"
+                resume_route["route"] == "resume_answer"
+                and resume_candidate
+                and resume_candidate["metadata"].get("completion_state") == "held"
             )
             resume_wait = (
-                previous
+                resume_route["route"] == "wait"
+                and previous
                 and previous["speaker"] == "interviewer"
                 and previous["metadata"].get("action") == "wait"
                 and (previous["delivery"] == "delivered" or previous["metadata"].get("welcome"))
                 and (attempt["response_state"] == "idle" or previous["metadata"].get("welcome"))
             )
             resume_listening = bool(
-                previous
+                resume_route["route"] == "wait"
+                and previous
                 and previous["speaker"] == "interviewer"
                 and previous["delivery"] == "delivered"
                 and previous["metadata"].get("action") in {"ask", "probe", "move_on", "clarify", "repeat"}
@@ -1303,7 +1442,7 @@ class VoiceSession:
                     self.input.holding = self.input.waiting = True
             if resume_held:
                 self.current_action = LiveAction(
-                    action="listen", wait_seconds=previous["metadata"].get("wait_seconds")
+                    action="listen", wait_seconds=resume_candidate["metadata"].get("wait_seconds")
                 )
                 self.quiet_since = None if resume_recognition else time.monotonic()
                 self.quiet_limit = self.current_action.wait_seconds or self.settings.thinking_seconds
@@ -1334,7 +1473,7 @@ class VoiceSession:
                 if not turns:
                     await self.launch_response(control="welcome")
                 else:
-                    await self.launch_response(repeat=attempt["response_state"] == "idle")
+                    await self.launch_response(control="crash_resume")
             while not self.closed:
                 incoming = await self.ws.receive()
                 if incoming["type"] == "websocket.disconnect":
@@ -1407,7 +1546,10 @@ class VoiceSession:
                             await self.launch_response(control="begin")
                     case "repeat" | "retry":
                         await self.interrupt()
-                        await self.launch_response(repeat=message["type"] == "repeat")
+                        if message["type"] == "repeat":
+                            await self.launch_response(repeat=True)
+                        else:
+                            await self.launch_response(control="generation_retry")
                     case "end":
                         self.ending = True
                         await self.interrupt()

@@ -100,6 +100,46 @@ def adapter(client, monkeypatch, handler):
     return Models(settings, client.app.state.store, transport=httpx.MockTransport(handler))
 
 
+@pytest.mark.parametrize("provider", ["groq", "gemini"])
+def test_live_stream_preserves_provider_specific_output_budget(client, monkeypatch, provider):
+    calls = []
+
+    def handler(request):
+        calls.append(json.loads(request.content))
+        if provider == "groq":
+            event = {"choices": [{"delta": {"content": "Question?"}, "finish_reason": "stop"}]}
+        else:
+            event = {"candidates": [{"content": {"parts": [{"text": "Question?"}]}, "finishReason": "STOP"}]}
+        return httpx.Response(200, text="data: " + json.dumps(event) + "\n\n")
+
+    model = adapter(client, monkeypatch, handler)
+    messages = [
+        {
+            "role": "user",
+            "content": json.dumps(
+                {
+                    "competencies": [{}] * 12,
+                    "state": {"finish_review_required": True},
+                }
+            ),
+        }
+    ]
+
+    async def run():
+        try:
+            assert [s async for s in model.stream(messages, provider=provider)] == ["Question?"]
+        finally:
+            await model.close()
+
+    client.portal.call(run)
+    assert len(calls) == 1
+    assert (
+        calls[0]["max_completion_tokens"]
+        if provider == "groq"
+        else calls[0]["generationConfig"]["maxOutputTokens"]
+    ) == (1024 if provider == "groq" else 384)
+
+
 def test_compact_plan_wire_schema_still_enforces_local_limits_and_original_retry_budget(client, monkeypatch):
     calls = []
     original_schema = PlanProposal.model_json_schema()

@@ -52,6 +52,7 @@ export default function Candidate({
   const [consent, setConsent] = useState(false);
   const [displayName, setDisplayName] = useState("");
   const [error, setError] = useState("");
+  const [responseNotice, setResponseNotice] = useState("");
   const [state, setState] = useState("ready");
   const [level, setLevel] = useState(0);
   const [mic, setMic] = useState(false);
@@ -66,6 +67,8 @@ export default function Candidate({
   const [needsGesture, setNeedsGesture] = useState(false);
   const [recoveryNote, setRecoveryNote] = useState("");
   const [speechNotice, setSpeechNotice] = useState("");
+  const [transientWarningsVisible, setTransientWarningsVisible] =
+    useState(true);
   const [reconnectStopped, setReconnectStopped] = useState(false);
   const [resumedSession, setResumedSession] = useState(false);
   const [showRecoveryHint, setShowRecoveryHint] = useState(false);
@@ -76,6 +79,25 @@ export default function Candidate({
   const epoch = useRef(0);
   const deadline = useRef(0);
   const offset = useRef(0);
+  const previousWarnings = useRef(["", "", ""]);
+
+  useEffect(() => {
+    const warnings = [error, responseNotice, speechNotice];
+    if (
+      warnings.some(
+        (text, index) => text && text !== previousWarnings.current[index],
+      )
+    )
+      setTransientWarningsVisible(true);
+    previousWarnings.current = warnings;
+    if (stage !== "active" || (!error && !responseNotice && !speechNotice))
+      return;
+    const timer = window.setTimeout(
+      () => setTransientWarningsVisible(false),
+      5000,
+    );
+    return () => window.clearTimeout(timer);
+  }, [error, responseNotice, speechNotice, stage]);
 
   function disposeClient() {
     epoch.current += 1;
@@ -113,6 +135,8 @@ export default function Candidate({
         }
         if (event.type === "response") setState("thinking");
         if (event.type === "phrase" && typeof event.question === "string") {
+          setResponseNotice("");
+          setError("");
           setQuestion(event.question);
           if (event.replay === false) setShowRecoveryHint(false);
         }
@@ -155,6 +179,7 @@ export default function Candidate({
         }
         if (event.type === "clear") setState("listening");
         if (event.type === "answer_saved") {
+          setResponseNotice("");
           setShowRecoveryHint(false);
           setState(
             event.continuation_incomplete === true ? "listening" : "thinking",
@@ -164,6 +189,11 @@ export default function Candidate({
         }
         if (event.type === "speech_notice") {
           setSpeechNotice(String(event.message));
+        }
+        if (event.type === "response_delay") {
+          setError("");
+          setState("listening");
+          setResponseNotice(String(event.message));
         }
         if (event.type === "error") {
           setError(String(event.message || "Connection error."));
@@ -519,11 +549,12 @@ export default function Candidate({
               <section className={`panel ${styles.consent}`}>
                 <h2>Before we begin</h2>
                 <div className={styles.fact}>
-                  <h3>Your voice is transcribed, not saved</h3>
+                  <h3>Your voice becomes a transcript</h3>
                   <p>
                     Audio streams to Gnani for speech recognition. Groq and
-                    Google Gemini process interview text. hireRin retains no raw
-                    audio.
+                    Google Gemini process interview text. Audio is buffered
+                    briefly in memory for transcription and recovery; hireRin
+                    does not store recordings.
                   </p>
                 </div>
                 <div className={styles.fact}>
@@ -786,7 +817,7 @@ export default function Candidate({
                 />
               ))}
             </div>
-            {speechNotice && (
+            {speechNotice && transientWarningsVisible && (
               <p className="notice" role="status">
                 {speechNotice}
               </p>
@@ -928,8 +959,8 @@ export default function Candidate({
                 <span style={{ width: `${progress * 100}%` }} />
               </div>
               <p>
-                Your audio is transcribed live and isn’t saved. Say “give me a
-                second” or “pass” any time.
+                Your audio is transcribed live; no recording is stored. Say
+                “give me a second” or “pass” any time.
               </p>
             </div>
           </>
@@ -987,9 +1018,40 @@ export default function Candidate({
             <p>The interview was deleted. Your microphone has stopped.</p>
           </section>
         )}
+        {responseNotice && stage === "active" && (
+          <div
+            className={transientWarningsVisible ? "notice" : undefined}
+            role="status"
+          >
+            {transientWarningsVisible && responseNotice}
+            <button
+              className="text-button"
+              onClick={() => {
+                setResponseNotice("");
+                voice.current?.send({ type: "retry" });
+              }}
+            >
+              Retry Rin’s response
+            </button>
+          </div>
+        )}
         {error && stage !== "load_error" && (
-          <div className="error" role="alert">
-            {error}
+          <div
+            className={
+              stage === "active" && canRetryTurn && !transientWarningsVisible
+                ? undefined
+                : "error"
+            }
+            role={
+              stage === "active" && canRetryTurn && !transientWarningsVisible
+                ? undefined
+                : "alert"
+            }
+          >
+            {(stage !== "active" ||
+              !canRetryTurn ||
+              transientWarningsVisible) &&
+              error}
             {canRetryTurn && (
               <button
                 className="text-button"

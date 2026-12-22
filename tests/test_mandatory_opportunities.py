@@ -171,10 +171,10 @@ def test_session_blocks_closing_until_python_and_both_ml_questions_get_opportuni
 
     async def premature(messages, provider="groq", metric=None):
         if natural and json.loads(messages[1]["content"]).get("backend_selected_competency"):
-            yield '{"action":"ask","objective_id":"py"}\n'
+            yield '{"action":"ask","objective_id":"py","answer_decision":"advance","decision_reason":"Test an untouched competency."}\n'
             yield "In Python, how would you count repeated values in the dataset you just described?"
             return
-        yield '{"action":"finish","objective_id":"ml","covered_question_ids":["missing","regularization"]}\n'
+        yield '{"action":"finish","objective_id":"ml","answer_decision":"advance","decision_reason":"Propose completion for guard verification.","covered_question_ids":["missing","regularization"]}\n'
         raise AssertionError("Closing text must not be consumed after the header.")
 
     monkeypatch.setattr(client.app.state.models, "stream", premature)
@@ -208,14 +208,21 @@ def test_session_blocks_closing_until_python_and_both_ml_questions_get_opportuni
         events = heard(ws)
         assert any(e.get("type") == "phrase" and "L1 and L2" in e["text"] for e in events)
         answer(ws, "L1 encourages sparse coefficients; L2 shrinks coefficients.", "ml-second")
-        heard(ws)
+        events = heard(ws)
+        assert not any(e.get("finish") for e in events)
+        assert not query(
+            client,
+            "SELECT id FROM turns WHERE attempt_id=%s AND metadata->>'action'='finish'",
+            (attempt["id"],),
+        )
+        ws.send_json({"type": "end"})
         while ws.receive_json()["type"] != "completed":
             pass
     saved = query(
         client, "SELECT covered_questions,finish_reason FROM attempts WHERE id=%s", (attempt["id"],)
     )[0]
     assert set(saved["covered_questions"]) == {"missing", "regularization"}
-    assert saved["finish_reason"] == "interviewer_complete"
+    assert saved["finish_reason"] == "candidate_end"
 
 
 @pytest.mark.parametrize(

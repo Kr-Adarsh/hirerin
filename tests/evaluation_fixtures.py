@@ -2,6 +2,7 @@
 
 import json
 
+from backend.evaluation import rubric_conditions
 from backend.models import EvidenceAudit
 
 
@@ -15,10 +16,14 @@ def accepted_audit(messages):
             "description": item["selected_description"],
             "conditions": [
                 {
-                    "condition": item["selected_description"],
+                    "condition": condition,
                     "basis": "direct",
                     "evidence": item.get("candidate_evidence", []),
                 }
+                for condition in item.get(
+                    "mandatory_conditions", rubric_conditions(item["selected_description"])
+                )
+                or [item["selected_description"]]
             ],
         }
         for item in payload.get("rating_checks", [])
@@ -43,7 +48,7 @@ def accepted_audit(messages):
             "description": q["requirement"],
             "conditions": [
                 {
-                    "condition": q["requirement"],
+                    "condition": condition,
                     "basis": "direct",
                     "evidence": [
                         {
@@ -53,6 +58,7 @@ def accepted_audit(messages):
                         }
                     ],
                 }
+                for condition in rubric_conditions(q["requirement"])
             ],
         }
         for q in payload.get("qualification_checks", [])
