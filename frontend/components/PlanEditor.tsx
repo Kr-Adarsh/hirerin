@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { FormValidationError } from "@/lib/api";
 import type { Competency, Plan, Question } from "@/lib/types";
 import { AutoConfigure } from "@/components/AutoConfigure";
+import { timePlan } from "@/lib/time-plan";
 
 const V2_ANCHORS = [
   {
@@ -153,6 +154,7 @@ export function PlanEditor({
     validDuration &&
     allQuestionSecsValid &&
     totalRequiredSeconds > plan.duration_seconds;
+  const budget = timePlan(plan);
 
   const validAnchors = (c: Competency) =>
     c.name.trim() !== "" &&
@@ -328,6 +330,7 @@ export function PlanEditor({
     setError("");
     try {
       await onSave(snapshot);
+      window.scrollTo({ top: 0, behavior: "instant" });
     } catch (e) {
       showServerErrors(e);
       setError((e as Error).message);
@@ -341,7 +344,9 @@ export function PlanEditor({
       ? { className: "badge warning", text: "Timing —" }
       : exceedsCap
         ? { className: "badge negative", text: "Exceeds time cap" }
-        : { className: "badge positive", text: "Fits time cap" };
+        : budget.tight
+          ? { className: "badge warning", text: "Allow more breathing room" }
+          : { className: "badge positive", text: "Room for conversation" };
 
   return (
     <form
@@ -401,6 +406,14 @@ export function PlanEditor({
             Required items ({totalRequiredSeconds}s) exceed the time cap (
             {plan.duration_seconds}s). Adjust items or cap so the required plan
             fits before publishing.
+          </p>
+        )}
+        {!exceedsCap && budget.tight && (
+          <p className="notice">
+            Required questions use {budget.required}s of the{" "}
+            {plan.duration_seconds}s cap. Allow {budget.reserve}s for thinking
+            and transitions before publishing. Shorten the required plan or
+            adjust the cap.
           </p>
         )}
       </section>

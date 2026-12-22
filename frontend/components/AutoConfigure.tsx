@@ -8,6 +8,7 @@ type Preview = {
   revision: number;
   assumptions: string[];
   changes: string[];
+  refinement?: boolean;
 };
 
 type UndoSnapshot = {
@@ -116,6 +117,129 @@ function groupSummary(group: Group, proposed: Plan): string {
   }
 }
 
+function refinementDetails(group: Group, current: Plan, proposed: Plan) {
+  const changes: { label: string; before: string; after: string }[] = [];
+  const labels: Record<string, string> = {
+    role: "Role",
+    level: "Level",
+    context: "Job context",
+    duration_seconds: "Time cap (seconds)",
+    difficulty: "Difficulty",
+    tone: "Tone",
+    follow_up_depth: "Follow-up depth",
+    guidance: "Guidance",
+    name: "Name",
+    expectation: "Expectation",
+    below: "Below",
+    limited: "Limited",
+    partial: "Partial",
+    meets: "Meets",
+    exceeds: "Exceeds",
+    weight: "Weight",
+    critical: "Critical requirement",
+    rationale: "Rationale",
+    text: "Question",
+    expected_seconds: "Estimated seconds",
+    verbatim: "Ask verbatim",
+    competency_ids: "Mapped criteria",
+  };
+  const names = new Map(
+    [...current.competencies, ...proposed.competencies].map((c) => [
+      c.id,
+      c.name,
+    ]),
+  );
+  function show(value: unknown, key: string): string {
+    if (Array.isArray(value))
+      return (
+        value
+          .map((v) =>
+            key === "competency_ids"
+              ? names.get(String(v)) || String(v)
+              : String(v),
+          )
+          .join(", ") || "None"
+      );
+    if (typeof value === "boolean") return value ? "Yes" : "No";
+    return value === undefined || value === null || value === ""
+      ? "Not set"
+      : String(value);
+  }
+  function compare(
+    label: string,
+    key: string,
+    before: unknown,
+    after: unknown,
+  ) {
+    if (show(before, key) !== show(after, key))
+      changes.push({
+        label,
+        before: show(before, key),
+        after: show(after, key),
+      });
+  }
+  if (group === "questions" || group === "criteria" || group === "priorities") {
+    const before =
+      group === "questions" ? current.questions : current.competencies;
+    const after =
+      group === "questions" ? proposed.questions : proposed.competencies;
+    const keys =
+      group === "questions"
+        ? ["text", "expected_seconds", "verbatim", "competency_ids"]
+        : group === "priorities"
+          ? ["weight", "critical", "rationale"]
+          : [
+              "name",
+              "expectation",
+              "below",
+              "limited",
+              "partial",
+              "meets",
+              "exceeds",
+            ];
+    for (const id of new Set([...before, ...after].map((item) => item.id))) {
+      const old = before.find((item) => item.id === id);
+      const next = after.find((item) => item.id === id);
+      const title =
+        group === "questions"
+          ? `Question ${
+              Math.max(
+                before.findIndex((item) => item.id === id),
+                after.findIndex((item) => item.id === id),
+              ) + 1
+            }`
+          : names.get(id) || "Criterion";
+      if (!next) {
+        changes.push({
+          label: title,
+          before:
+            group === "questions"
+              ? (old as Plan["questions"][number]).text
+              : title,
+          after: "Removed",
+        });
+        continue;
+      }
+      for (const key of keys)
+        compare(
+          `${title} · ${labels[key]}`,
+          key,
+          old && (old as unknown as Record<string, unknown>)[key],
+          (next as unknown as Record<string, unknown>)[key],
+        );
+    }
+  } else {
+    for (const key of groups[group].keys)
+      compare(
+        labels[key] || groups[group].label,
+        key,
+        current[key],
+        proposed[key],
+      );
+  }
+  return changes;
+}
+
 export function AutoConfigure({
   plan,
   onApply,
@@ -137,6 +261,7 @@ export function AutoConfigure({
     "generate" | "refine" | null
   >(null);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [preview, setPreview] = useState<Preview | null>(null);
   const [base, setBase] = useState("");
   const [selected, setSelected] = useState<Group[]>([]);
@@ -180,6 +305,7 @@ export function AutoConfigure({
     setSelected([]);
     setUndo(null);
     setError("");
+    setNotice("");
     setBusy(false);
     setUploading(false);
     setApplying(false);
@@ -266,6 +392,7 @@ export function AutoConfigure({
     setBusy(true);
     setActiveAction(refine ? "refine" : "generate");
     setError("");
+    setNotice("");
     try {
       const result = await api<
         Preview | (Partial<Plan> & { assumptions: string[] })
@@ -313,6 +440,7 @@ export function AutoConfigure({
         throw new Error(
           "This suggestion is stale. Generate again from the current plan.",
         );
+      next = { ...next, refinement: refine };
 
       if (blank && !refine) {
         setApplying(true);
@@ -346,8 +474,13 @@ export function AutoConfigure({
       } else {
         setPreview(next);
         setBase(captured);
-        setSelected([]);
-        if (refine) setDescription("");
+        setSelected(
+          refine
+            ? (Object.keys(groups) as Group[]).filter((group) =>
+                groupChanged(group, snapshot, next.plan),
+              )
+            : [],
+        );
       }
     } catch (e) {
       if (
@@ -405,6 +538,13 @@ export function AutoConfigure({
       });
     }
 
+    if (signature(candidate) === expected) {
+      setNotice(
+        "The selected settings already match your draft. No changes were applied.",
+      );
+      return;
+    }
+
     controller.current?.abort();
     const request = new AbortController();
     controller.current = request;
@@ -434,6 +574,9 @@ export function AutoConfigure({
           "The draft changed while validating. Your edits and preview were kept.",
         );
       onApply(validated);
+      setNotice(
+        `Applied ${selected.map((group) => groups[group].label.toLowerCase()).join(", ")} to the form below. Save draft to keep these changes.`,
+      );
       setUndo(null);
       setPreview(null);
       setBase("");
@@ -602,6 +745,7 @@ export function AutoConfigure({
         <label>
           Recruiter instructions
           <textarea
+            aria-label="Recruiter instructions"
             rows={3}
             maxLength={6000}
             value={description}
@@ -693,6 +837,18 @@ export function AutoConfigure({
             Discard temporary context
           </button>
         </div>
+        {!isBlank && (
+          <p className="subtle">
+            Refine plan makes targeted changes to your draft
+            {preview && !stale ? " or pending suggestion" : ""}. Review and
+            apply them below, then Save draft.
+          </p>
+        )}
+        {notice && (
+          <p className="subtle" aria-live="polite">
+            {notice}
+          </p>
+        )}
         {undo && (
           <div className="actions">
             <button
@@ -722,6 +878,31 @@ export function AutoConfigure({
               competencyNames.set(c.id, c.name);
             for (const c of preview.plan.competencies)
               competencyNames.set(c.id, c.name);
+            const changedGroups = (Object.keys(groups) as Group[]).filter(
+              (group) => groupChanged(group, plan, preview.plan),
+            );
+            const visibleGroups = preview.refinement
+              ? changedGroups
+              : (Object.keys(groups) as Group[]);
+            if (!changedGroups.length)
+              return (
+                <section
+                  className="suggestion-review"
+                  aria-label="Plan preview"
+                >
+                  <h3>No changes to apply</h3>
+                  <p>
+                    The response matches your current settings. Your draft and
+                    instructions are unchanged; describe a specific adjustment
+                    to refine further.
+                  </p>
+                  {preview.assumptions.map((text, i) => (
+                    <p key={i} className="subtle">
+                      {text}
+                    </p>
+                  ))}
+                </section>
+              );
             return (
               <section className="suggestion-review" aria-label="Plan preview">
                 <h3>Review the proposed changes</h3>
@@ -732,12 +913,13 @@ export function AutoConfigure({
                   </p>
                 )}
                 <p className="subtle">
-                  Your current manual weights, questions and qualifications stay
-                  unchanged unless you check their group below.
+                  {preview.refinement
+                    ? "Only changed groups are shown and selected. Compare the current and proposed values before applying."
+                    : "Choose which changed groups to apply. Unchanged settings cannot be selected."}
                 </p>
                 <fieldset>
                   <legend>Choose changes to apply</legend>
-                  {(Object.keys(groups) as Group[]).map((group) => {
+                  {visibleGroups.map((group) => {
                     const changed = groupChanged(group, plan, preview.plan);
                     return (
                       <div key={group}>
@@ -745,6 +927,7 @@ export function AutoConfigure({
                           <label className="check">
                             <input
                               type="checkbox"
+                              disabled={!changed}
                               checked={selected.includes(group)}
                               onChange={(e) =>
                                 setSelected((s) =>
@@ -793,14 +976,35 @@ export function AutoConfigure({
                               &rdquo; will clear them.
                             </p>
                           )}
-                        <details className="competency-editor">
+                        <details
+                          className="competency-editor"
+                          open={preview.refinement}
+                        >
                           <summary>
                             Inspect proposed {groups[group].label.toLowerCase()}
                           </summary>
-                          {renderGroupDetails(
-                            group,
-                            preview.plan,
-                            competencyNames,
+                          {preview.refinement ? (
+                            <dl>
+                              {refinementDetails(group, plan, preview.plan).map(
+                                (change, i) => (
+                                  <div key={i}>
+                                    <dt>{change.label}</dt>
+                                    <dd>
+                                      <strong>Current:</strong> {change.before}
+                                    </dd>
+                                    <dd>
+                                      <strong>Proposed:</strong> {change.after}
+                                    </dd>
+                                  </div>
+                                ),
+                              )}
+                            </dl>
+                          ) : (
+                            renderGroupDetails(
+                              group,
+                              preview.plan,
+                              competencyNames,
+                            )
                           )}
                         </details>
                       </div>

@@ -39,7 +39,38 @@ def test_jd_only_proposal_is_review_only_and_accepts_empty_new_draft(client, mon
     assert response.status_code == 200, response.text
     assert response.json()["plan"]["role"] == "AI Engineer" and response.json()["revision"] == 7
     assert json.loads(calls[0][1]["content"])["job_description"].startswith("Synthetic")
+    assert json.loads(calls[0][1]["content"])["time_budget"]["conversation_reserve_seconds"] == 60
     assert client.get(f"/api/interviews/{draft['id']}").json()["draft"] == draft["draft"]
+
+
+@pytest.mark.parametrize(
+    "duration,estimates,allowed",
+    [
+        (900, [450, 450], False),
+        (300, [30, 60, 60, 60], True),
+        (600, [60] * 8, True),
+        (600, [45] * 9, True),
+        (600, [60] * 9, False),
+    ],
+)
+def test_publish_budget_preserves_headroom_without_fixed_question_counts(
+    client, duration, estimates, allowed
+):
+    plan = numeric(client)
+    plan["duration_seconds"] = duration
+    template = plan["questions"][0]
+    plan["questions"] = [
+        {**template, "id": f"timed-{i}", "expected_seconds": seconds} for i, seconds in enumerate(estimates)
+    ]
+    created = client.post("/api/interviews", json=plan, headers=csrf(client))
+    assert created.status_code == 200
+    response = client.post(f"/api/interviews/{created.json()['id']}/publish", json={}, headers=csrf(client))
+    assert response.status_code == (200 if allowed else 422)
+    if not allowed:
+        assert "thinking and transitions" in response.json()["detail"]
+    assert (
+        client.get(f"/api/interviews/{created.json()['id']}").json()["draft"]["duration_seconds"] == duration
+    )
 
 
 def test_refinement_updates_stable_id_only_and_never_resends_jd(client, monkeypatch):
@@ -82,6 +113,8 @@ def test_refinement_updates_stable_id_only_and_never_resends_jd(client, monkeypa
     body.update(current=refined, revision=3)
     second = client.post("/api/setup/suggest", json=body, headers=csrf(client))
     assert second.status_code == 200 and seen[1]["current"] == refined
+    assert first.json()["changes"] == ["questions"]
+    assert second.json()["plan"] == refined and second.json()["changes"] == []
 
 
 @pytest.mark.parametrize(

@@ -52,13 +52,15 @@ def main():
     validations = []
     refinements = []
     errors = []
-    control = {"hold": False, "fail": False, "field_error": False, "hold_validation": False, "proposal": None}
+    control = {"hold": False, "fail": False, "field_error": False, "hold_validation": False, "proposal": None, "no_change": False}
 
     def proposal(body):
         if body.get("refine"):
             refinements.append(copy.deepcopy(body))
             value = copy.deepcopy(body["current"])
-            if len(refinements) == 1:
+            if control["no_change"]:
+                pass
+            elif len(refinements) == 1:
                 value["questions"][1]["text"] = "Debug a failed integration using concrete observations."
             else:
                 value["questions"][1]["expected_seconds"] = 45
@@ -150,7 +152,11 @@ def main():
         context = browser.new_context(viewport={"width": 1366, "height": 900})
         context.route("**/api/**", route)
         page = context.new_page()
-        page.on("pageerror", lambda e: errors.append(str(e)))
+        def record_error(error):
+            errors.append(str(error))
+            print(f"Browser error: {error}", flush=True)
+
+        page.on("pageerror", record_error)
         page.goto(origin + "/interviews/setup")
         auto = page.locator("details.panel.advanced").first
         auto.locator("summary").first.click()
@@ -202,20 +208,41 @@ def main():
             "Keep the plan but shorten the second question estimate."
         )
         page.get_by_role("button", name="Refine plan", exact=True).click()
-        expect(preview.get_by_text("45s", exact=False)).to_be_visible()
+        expect(preview.get_by_text("Proposed: 45", exact=True)).to_be_visible()
+        expect(page.get_by_label("Recruiter instructions", exact=True)).to_have_value(
+            "Keep the plan but shorten the second question estimate."
+        )
         assert len(refinements) == 2 and refinements[1]["current"]["questions"][1]["text"].startswith("Debug")
         assert all(not b["job_description"] for b in refinements)
         for label in [
             "Role, level and context",
             "Criteria and rating descriptions",
             "Required questions and mappings",
-            "Time cap",
         ]:
+            expect(preview.get_by_label(label, exact=True)).to_be_checked()
             preview.get_by_label(label, exact=True).check()
+        expect(preview.get_by_label("Time cap", exact=True)).to_have_count(0)
+        # Keep priorities separate: refining criteria must not silently change weights.
+        preview.get_by_label("Weights, critical requirements and rationale", exact=True).uncheck()
         page.get_by_role("button", name="Apply selected changes").click()
         expect(page.get_by_role("heading", name="AI Engineer", exact=True)).to_be_visible()
         expect(preview).to_have_count(0)
-        competency = page.locator("details.competency-editor").first
+        expect(auto.get_by_text("Save draft to keep these changes.", exact=False)).to_be_visible()
+        expect(page.get_by_label("Recruiter instructions", exact=True)).to_have_value(
+            "Keep the plan but shorten the second question estimate."
+        )
+        control["no_change"] = True
+        page.get_by_role("button", name="Refine plan", exact=True).click()
+        expect(preview.get_by_role("heading", name="No changes to apply")).to_be_visible()
+        expect(preview.get_by_role("button", name="Apply selected changes")).to_have_count(0)
+        control["no_change"] = False
+        budget = page.get_by_role("heading", name="Time plan", exact=True).locator("..")
+        expect(budget).to_contain_text("105 seconds estimated")
+        expect(budget).to_contain_text("60s allowed for thinking and transitions")
+        expect(budget).to_contain_text("135s available beyond the required plan")
+        competency = page.locator("details.competency-editor").filter(
+            has=page.get_by_label("2 · Partial", exact=False)
+        ).first
         partial = competency.get_by_label("2 · Partial", exact=False)
         original = partial.input_value()
         partial.fill("   ")
@@ -237,10 +264,18 @@ def main():
         page.get_by_label("Weight", exact=False).first.fill("5")
         advanced = page.locator("details.panel.advanced").filter(has_text="Advanced settings")
         advanced.locator("summary").first.click()
+        estimate = page.get_by_label("Estimated seconds", exact=True).first
+        estimate.fill("196")
+        expect(page.get_by_text("Allow more breathing room", exact=True)).to_be_visible()
+        expect(budget).to_contain_text("0s available beyond the required plan")
+        estimate.fill("60")
+        expect(page.get_by_text("Room for conversation", exact=True)).to_be_visible()
         page.get_by_label("Question or topic").first.fill("My manually reviewed first question.")
         page.get_by_role("button", name="Save draft", exact=True).click()
         expect(page.get_by_role("status")).to_contain_text("Draft saved")
         manual = copy.deepcopy(row["draft"])
+        assert manual["questions"][1]["text"] == "Debug a failed integration using concrete observations."
+        assert manual["questions"][1]["expected_seconds"] == 45
         control["hold"] = True
         page.get_by_role("button", name="Suggest a plan", exact=True).click()
         page.get_by_label("Role", exact=True).fill("Edited while generating")
@@ -312,6 +347,10 @@ def main():
         )
         page.get_by_role("button", name="Remove JD", exact=True).click()
         expect(page.get_by_text("synthetic.txt", exact=False)).to_have_count(0)
+        expect(page.get_by_label("Recruiter instructions", exact=True)).to_have_value(
+            "Keep the plan but shorten the second question estimate."
+        )
+        page.get_by_label("Recruiter instructions", exact=True).fill("")
         expect(page.get_by_role("button", name="Suggest a plan", exact=True)).to_be_disabled()
         page.get_by_label("Recruiter instructions").fill("A simple junior screening interview.")
         expect(page.get_by_role("button", name="Suggest a plan", exact=True)).to_be_enabled()
