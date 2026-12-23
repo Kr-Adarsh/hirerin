@@ -228,11 +228,26 @@ async def audit_completion(models, messages, state, plan, *, metric=None):
         c for c in sorted(plan.competencies, key=lambda c: -c.weight) if (c.id, "expectation") in targets
     )
     started = time.monotonic()
+    remaining_fn = state.get("completion_review_remaining")
+    timeout = state.get("completion_review_timeout", 5)
+    if callable(remaining_fn):
+        timeout = min(timeout, remaining_fn())
+    if timeout < 1.5:
+        state["completion_audit"] = {
+            "validation": "review_skipped_budget",
+            "reason": "insufficient_live_budget",
+        }
+        if metric:
+            await metric("completion_review_unavailable", 1)
+        state["generation_feedback"] = (
+            "Insufficient live time budget for completion review. Ask a concrete unresolved rubric aspect using existing history; do not finish early."
+        )
+        return contextual_alternative(plan, state, None, first)
     if metric:
         await metric("completion_review_payload_chars", len(json.dumps(payload)))
         await metric("completion_review_target_count", len(payload["targets"]))
     try:
-        async with asyncio.timeout(state.get("completion_review_timeout", 5)):
+        async with asyncio.timeout(timeout):
             audit = await models.structured(
                 [
                     {"role": "system", "content": COMPLETION_POLICY},
@@ -365,12 +380,15 @@ def enforce_answer_decision(plan, state, action):
             raise ProgressionError("answer_decision_invalid")
         if action.action != expected or action.objective_id != current["objective_id"]:
             state["generation_feedback"] = (
-                f"The answer decision is {expected}. Rephrase/probe the SAME question subject in {current['objective_id']}; do not switch to an unrelated topic."
+                f"Conflict: action='{action.action}' cannot be paired with answer_decision='{action.answer_decision}' "
+                f"(objective_id='{action.objective_id}', expected='{current['objective_id']}'). "
+                "Pair clarify+clarify, probe+probe, or advance with ask/move_on/finish on the SAME subject."
             )
             raise ProgressionError("answer_decision_conflict")
     elif action.action in {"probe", "clarify"}:
         state["generation_feedback"] = (
-            "advance cannot be paired with another probe/clarification of the same answer. Choose a genuinely different aspect or set the appropriate answer decision."
+            f"Conflict: action='{action.action}' cannot be paired with answer_decision='{action.answer_decision}'. "
+            "Pair clarify+clarify, probe+probe, or advance with ask/move_on/finish."
         )
         raise ProgressionError("answer_decision_conflict")
 

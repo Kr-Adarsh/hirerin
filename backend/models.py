@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Literal, get_args, get_origin
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -116,6 +116,79 @@ class LiveAction(Model):
     answer_decision: Literal["clarify", "probe", "advance"] | None = None
     unresolved_aspect: str = Field(default="", max_length=180)
     decision_reason: str = Field(default="", max_length=240)
+
+
+def _literal_values(annotation):
+    """Extract literal string values from Literal[...] or Literal[...] | None annotations."""
+    origin = get_origin(annotation)
+    if origin is Literal:
+        return list(get_args(annotation))
+    values = []
+    for arg in get_args(annotation):
+        if get_origin(arg) is Literal:
+            values.extend(get_args(arg))
+    return values
+
+
+def _nullable_enum(values):
+    if values:
+        return {"anyOf": [{"type": "string", "enum": list(dict.fromkeys(values))}, {"type": "null"}]}
+    return {"anyOf": [{"type": "string"}, {"type": "null"}]}
+
+
+def build_live_turn_schema(plan, state):
+    """Derive a minimal per-turn JSON schema from LiveAction, plan, and active state.
+
+    Excludes backend-owned fields (covered_question_ids, completion_review) and
+    irrelevant optional fields so providers cannot emit out-of-phase or unknown keys.
+    Keeps spoken_text last so providers that preserve declaration order stream speech cleanly.
+    """
+    all_actions = _literal_values(LiveAction.model_fields["action"].annotation)
+    permitted = [a for a in state.get("permitted_actions", all_actions) if a in all_actions] or all_actions
+    competency_ids = [c.id for c in plan.competencies]
+    question_ids = [q.id for q in plan.questions]
+    relations = _literal_values(LiveAction.model_fields["input_relation"].annotation)
+    anchors = _literal_values(LiveAction.model_fields["assessment_anchor"].annotation)
+    decisions = _literal_values(LiveAction.model_fields["answer_decision"].annotation)
+
+    properties = {
+        "action": {"type": "string", "enum": permitted},
+        "objective_id": _nullable_enum(competency_ids),
+        "required_question_id": _nullable_enum(question_ids) if question_ids else {"type": "null"},
+        "input_relation": {"type": "string", "enum": relations},
+    }
+    if "wait" in permitted:
+        properties["wait_seconds"] = {
+            "anyOf": [{"type": "number", "exclusiveMinimum": 0}, {"type": "null"}],
+            "description": "Positive seconds ONLY when action='wait'; otherwise null.",
+        }
+    if {"ask", "probe", "move_on"} & set(permitted):
+        properties["assessment_anchor"] = _nullable_enum(anchors)
+    if "finish" in permitted and state.get("finish_review_required"):
+        properties["continuation_question"] = {
+            "type": "string",
+            "description": "Optional untested spoken question if early finish is declined; otherwise empty string.",
+        }
+    if state.get("answer_context"):
+        properties["answer_decision"] = _nullable_enum(decisions)
+        properties["unresolved_aspect"] = {
+            "type": "string",
+            "description": "Concrete unresolved rubric aspect ONLY when answer_decision='probe'; otherwise empty string.",
+        }
+        properties["decision_reason"] = {
+            "type": "string",
+            "description": "Concise internal reason (<=240 chars) for the decision on the saved answer.",
+        }
+    properties["spoken_text"] = {
+        "type": "string",
+        "description": "ONLY the words spoken aloud to the candidate. Empty string ONLY when action='listen'.",
+    }
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": properties,
+        "required": list(properties),
+    }
 
 
 class DraftPlan(Plan):
