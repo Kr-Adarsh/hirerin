@@ -21,9 +21,9 @@ def test_session_passes_configured_probe_budget_through_graph_and_resets_after_a
                 "decision_reason": "Explore the next fixture scenario.",
                 "objective_id": "reliable-writes",
                 "assessment_anchor": "exceeds" if len(states) >= 4 else "expectation",
+                "spoken_text": f"What would you consider in situation {len(states)}?",
             }
         )
-        yield f"What would you consider in situation {len(states)}?"
 
     monkeypatch.setattr(client.app.state.models, "stream", stream)
     _, share = published(client)

@@ -51,7 +51,10 @@ def test_arbitrary_role_frozen_anchors_level_and_depth_are_available_without_rec
     draft = plan()
     draft.competencies[0].meets = "A changed unpublished expectation"
     result = context([], frozen)
-    assert result["competencies"] == frozen["competencies"]
+    assert result["competencies"] == [
+        {k: c[k] for k in ("id", "name", "weight", "expectation")} for c in frozen["competencies"]
+    ]
+    assert "A changed unpublished expectation" not in json.dumps(result)
     assert result["level"] == "Senior" and result["follow_up_depth"] == 1
     assert result["guidance"] == frozen["guidance"]
     assert result["phase"] == "opening"

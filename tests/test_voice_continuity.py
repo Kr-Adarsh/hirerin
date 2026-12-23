@@ -784,18 +784,21 @@ def test_unrecoverable_answer_requests_only_missing_speech_then_accepts_continua
         events = heard(ws)
         phrases = [e["text"] for e in events if e["type"] == "phrase"]
         if not prefix:
-            assert phrases == [
-                "Some audio could not be captured. Please briefly repeat what you wanted to share, or continue when ready."
-            ]
+            # Modified A: never ask to repeat with a capture-error prompt; skip cleanly without LLM.
+            assert not any("Some audio" in p for p in phrases)
             assert client.app.state.models.calls == []
+            while True:
+                ev = ws.receive_json()
+                if ev["type"] == "completed":
+                    break
         else:
             # When substantive recognized text exists, progress normally without a hardcoded speech_gap loop.
             assert not any("Some audio" in p for p in phrases)
-        answer(ws, "I would use a unique database key.", "restated-missing-part")
-        heard(ws)
-        ws.send_json({"type": "end"})
-        while ws.receive_json()["type"] != "completed":
-            pass
+            answer(ws, "I would use a unique database key.", "restated-missing-part")
+            heard(ws)
+            ws.send_json({"type": "end"})
+            while ws.receive_json()["type"] != "completed":
+                pass
     rows = query(
         client,
         "SELECT text,metadata FROM turns WHERE attempt_id=%s AND speaker='candidate' ORDER BY sequence",
@@ -803,8 +806,9 @@ def test_unrecoverable_answer_requests_only_missing_speech_then_accepts_continua
     )
     if not prefix:
         # No phantom empty candidate turn persisted for an empty capture.
-        assert [r["text"] for r in rows] == ["I would use a unique database key."]
-        assert not rows[0]["metadata"].get("uncertain")
+        assert rows == []
+        att = query(client, "SELECT finish_reason FROM attempts WHERE id=%s", (attempt["id"],))[0]
+        assert att["finish_reason"] == "capture_unavailable_exhausted"
     else:
         assert rows[0]["text"] == prefix and rows[0]["metadata"]["continuation_incomplete"]
         assert rows[1]["text"] == "I would use a unique database key." and not rows[1]["metadata"].get(

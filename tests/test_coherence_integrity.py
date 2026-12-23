@@ -129,9 +129,9 @@ async def test_inline_probe_is_local_and_uses_no_completion_review(provider):
                     answer_decision="probe",
                     unresolved_aspect="validation when the model omits a required field",
                     decision_reason="The answer states a schema but leaves validation failure handling unexplored.",
+                    spoken_text="How would your application handle an output that omits a required field?",
                 )
             )
-            yield "How would your application handle an output that omits a required field?"
 
         async def structured(self, *args, **kwargs):
             raise AssertionError("A useful inline probe requires no separate review.")
@@ -209,8 +209,7 @@ def test_context_preflight_uses_actual_pool_budget_without_reserving_or_increasi
 
 def test_answer_decision_is_persisted_on_the_actual_saved_answer(client, monkeypatch):
     async def stream(*args, **kwargs):
-        yield '{"action":"probe","objective_id":"reliable-writes","answer_decision":"probe","unresolved_aspect":"uncertain external outcome","decision_reason":"The unique key covers local writes; the external outcome remains unexplored."}'
-        yield "What would you do if the external operation succeeded before your service crashed?"
+        yield '{"action":"probe","objective_id":"reliable-writes","answer_decision":"probe","unresolved_aspect":"uncertain external outcome","decision_reason":"The unique key covers local writes; the external outcome remains unexplored.","spoken_text":"What would you do if the external operation succeeded before your service crashed?"}'
 
     monkeypatch.setattr(client.app.state.models, "stream", stream)
     _, share = published(client)

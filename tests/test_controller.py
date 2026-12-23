@@ -40,37 +40,30 @@ def state(covered=None):
     }
 
 
-@pytest.mark.parametrize("separator", ["\n", "", " ", "\r\n"])
-async def test_header_framing_does_not_depend_on_newlines(separator):
-    header = json.dumps(
+@pytest.mark.parametrize("indent", [0, 2])
+async def test_json_formatting_does_not_affect_streaming_speech(indent):
+    payload = json.dumps(
         {
             "action": "probe",
             "objective_id": "reliable-writes",
             "required_question_id": None,
-            "covered_question_ids": [],
-        }
+            "spoken_text": "What happens if both writes race?",
+        },
+        indent=indent or None,
     )
-    events = [
-        event
-        async for event in action_stream(
-            Stream(header + separator + "What happens if both writes race?"), [], state(), example_plan()
-        )
-    ]
+    events = [event async for event in action_stream(Stream(payload), [], state(), example_plan())]
     assert events[0][0] == "action"
     assert "".join(value for kind, value in events if kind == "phrase") == "What happens if both writes race?"
 
 
 async def test_already_addressed_verbatim_item_can_be_reported_without_error():
-    output = (
-        json.dumps(
-            {
-                "action": "finish",
-                "objective_id": "reliable-writes",
-                "required_question_id": None,
-                "covered_question_ids": ["checkout-retry"],
-            }
-        )
-        + "Thank you."
+    output = json.dumps(
+        {
+            "action": "finish",
+            "objective_id": "reliable-writes",
+            "required_question_id": None,
+            "spoken_text": "Thank you.",
+        }
     )
     events = [
         event async for event in action_stream(Stream(output), [], state(["checkout-retry"]), example_plan())
@@ -79,16 +72,14 @@ async def test_already_addressed_verbatim_item_can_be_reported_without_error():
 
 
 async def test_model_cannot_mark_an_unasked_verbatim_requirement_as_complete():
-    output = (
-        json.dumps(
-            {
-                "action": "finish",
-                "objective_id": "reliable-writes",
-                "required_question_id": None,
-                "covered_question_ids": ["checkout-retry"],
-            }
-        )
-        + "Thank you."
+    output = json.dumps(
+        {
+            "action": "finish",
+            "objective_id": "reliable-writes",
+            "required_question_id": None,
+            "covered_question_ids": ["checkout-retry"],
+            "spoken_text": "Thank you.",
+        }
     )
     with pytest.raises(ProviderError, match="temporarily unavailable"):
         _ = [event async for event in action_stream(Stream(output), [], state(), example_plan())]
@@ -96,8 +87,8 @@ async def test_model_cannot_mark_an_unasked_verbatim_requirement_as_complete():
 
 async def test_duplicate_keys_and_unknown_objectives_are_not_spoken():
     outputs = [
-        '{"action":"ask","action":"finish"}Do not speak this.',
-        '{"action":"ask","objective_id":"other-role"}Do not speak this.',
+        '{"action":"ask","action":"finish","spoken_text":"Do not speak this."}',
+        '{"action":"ask","objective_id":"other-role","spoken_text":"Do not speak this."}',
     ]
     for output in outputs:
         seen = []
@@ -108,16 +99,13 @@ async def test_duplicate_keys_and_unknown_objectives_are_not_spoken():
 
 
 async def test_first_token_timing_is_recorded_once_per_model_request():
-    output = (
-        json.dumps(
-            {
-                "action": "probe",
-                "objective_id": "reliable-writes",
-                "required_question_id": None,
-                "covered_question_ids": [],
-            }
-        )
-        + "What happens if both writes race?"
+    output = json.dumps(
+        {
+            "action": "probe",
+            "objective_id": "reliable-writes",
+            "required_question_id": None,
+            "spoken_text": "What happens if both writes race?",
+        }
     )
     calls = []
 
@@ -136,23 +124,20 @@ async def test_omitted_objective_resolves_to_current_objective_for_progress_trac
     events = [
         event
         async for event in action_stream(
-            Stream('{"action":"probe"}\nWhat happens on retry?'), [], context, example_plan()
+            Stream('{"action":"probe","spoken_text":"What happens on retry?"}'), [], context, example_plan()
         )
     ]
     assert events[0][1].objective_id == "reliable-writes"
 
 
 async def test_selected_verbatim_question_uses_frozen_text_instead_of_model_paraphrase():
-    output = (
-        json.dumps(
-            {
-                "action": "ask",
-                "objective_id": "reliable-writes",
-                "required_question_id": "checkout-retry",
-                "covered_question_ids": [],
-            }
-        )
-        + "A model paraphrase must not be spoken."
+    output = json.dumps(
+        {
+            "action": "ask",
+            "objective_id": "reliable-writes",
+            "required_question_id": "checkout-retry",
+            "spoken_text": "A model paraphrase must not be spoken.",
+        }
     )
     events = [event async for event in action_stream(Stream(output), [], state(), example_plan())]
     assert [value for kind, value in events if kind == "phrase"] == [example_plan().questions[0].text]
@@ -164,8 +149,8 @@ async def test_verbatim_override_closes_upstream_model_stream_immediately():
     class Provider:
         async def stream(self, messages, provider="groq"):
             try:
-                yield json.dumps({"action": "ask", "required_question_id": "checkout-retry"})
-                yield "A paraphrase that should not be consumed."
+                yield '{"action":"ask","objective_id":"reliable-writes","required_question_id":"checkout-retry","input_relation":"answer","wait_seconds":null,"assessment_anchor":null,"spoken_text":"A paraphrase '
+                yield 'that should not be consumed."}'
             finally:
                 closed.append(True)
 
@@ -178,7 +163,7 @@ async def test_streamed_question_stays_whole_across_token_boundaries_and_decimal
         "If the original transaction was committed but its response was lost, "
         "how would you recover its result using a 2.5 second retry deadline?"
     )
-    output = json.dumps({"action": "probe", "objective_id": "reliable-writes"}) + "\n" + question
+    output = json.dumps({"action": "probe", "objective_id": "reliable-writes", "spoken_text": question})
     events = [event async for event in action_stream(Stream(output), [], state(), example_plan())]
     assert [text for kind, text in events if kind == "phrase"] == [question]
 
@@ -192,9 +177,9 @@ async def test_complete_sentence_streams_before_provider_finishes_and_cancellati
     class Provider:
         async def stream(self, messages, provider="groq"):
             try:
-                yield '{"action":"probe"}\nWhat happens on retry? '
+                yield '{"action":"probe","objective_id":"reliable-writes","required_question_id":null,"input_relation":"answer","wait_seconds":null,"assessment_anchor":null,"spoken_text":"What happens on retry? '
                 await gate.wait()
-                yield "How would you recover?"
+                yield 'How would you recover?"}'
             finally:
                 closed.append(True)
 
@@ -206,7 +191,9 @@ async def test_complete_sentence_streams_before_provider_finishes_and_cancellati
 
 
 async def test_repeat_uses_saved_text_without_model_rephrasing_or_new_coverage():
-    output = json.dumps({"action": "repeat", "covered_question_ids": ["checkout-retry"]}) + "A new question?"
+    output = json.dumps(
+        {"action": "repeat", "covered_question_ids": ["checkout-retry"], "spoken_text": "A new question?"}
+    )
     context = state(["checkout-retry"])
     context["permitted_actions"].append("repeat")
     context["repeat_turn"] = {

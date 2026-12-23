@@ -56,26 +56,23 @@ class FakeModels:
             t["text"] for t in reversed(context["recent_transcript"]) if t["speaker"] == "candidate"
         )
         await asyncio.sleep(0.04)
-        yield (
-            json.dumps(
-                {
-                    "action": "probe",
-                    "answer_decision": "probe",
-                    "unresolved_aspect": "A concrete failure case in the stated approach",
-                    "decision_reason": "The saved answer leaves a failure case unexplored.",
-                    "objective_id": "reliable-writes",
-                    "required_question_id": None,
-                    "covered_question_ids": [],
-                }
-            )
-            + "\n"
-        )
         if "reconciliation" in latest:
-            yield "What trade-off would you make between retry latency and operational complexity?"
+            spoken = "What trade-off would you make between retry latency and operational complexity?"
         elif "unique" in latest:
-            yield "The provider charged the card, but your server crashed before saving the result. What would you do on retry?"
+            spoken = "The provider charged the card, but your server crashed before saving the result. What would you do on retry?"
         else:
-            yield "Suppose two requests both finish that check before either writes. What happens?"
+            spoken = "Suppose two requests both finish that check before either writes. What happens?"
+        yield json.dumps(
+            {
+                "action": "probe",
+                "answer_decision": "probe",
+                "unresolved_aspect": "A concrete failure case in the stated approach",
+                "decision_reason": "The saved answer leaves a failure case unexplored.",
+                "objective_id": "reliable-writes",
+                "required_question_id": None,
+                "spoken_text": spoken,
+            }
+        )
 
     async def structured(self, messages, schema, **kwargs):
         if schema is CompletionAudit:

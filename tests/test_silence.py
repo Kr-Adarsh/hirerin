@@ -58,12 +58,12 @@ def install_model(client, monkeypatch, actions):
             )
             value.setdefault("unresolved_aspect", "uncertain external outcome")
             value.setdefault("decision_reason", "Explore an untested recovery scenario.")
-        yield json.dumps(value) + "\n"
-        yield (
+        value["spoken_text"] = (
             "Of course, take your time."
             if value["action"] == "wait"
             else "How would you recover an uncertain external result?"
         )
+        yield json.dumps(value)
 
     monkeypatch.setattr(client.app.state.models, "stream", stream)
     return states

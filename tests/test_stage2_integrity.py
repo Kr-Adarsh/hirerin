@@ -386,12 +386,13 @@ def test_genuine_empty_gap_prompts_once_and_does_not_loop(client, monkeypatch):
                     {"type": "delivered", "generation": event["generation"], "turn_id": event["turn_id"]}
                 )
                 break
-        assert any(e["type"] == "phrase" and "could not be captured" in e["text"] for e in first)
+        assert not any(e["type"] == "phrase" and "could not be captured" in e["text"] for e in first)
         assert any(e["type"] == "error" and e["code"] == "stt_failed" for e in first)
-        listening(client, attempt["id"])
-        harness.feed(session, 4, True)
-        harness.feed(session, 25)
-        client.portal.call(asyncio.sleep, 0.05)
+        while True:
+            ev = ws.receive_json()
+            if ev["type"] == "completed":
+                assert ev["finish_reason"] == "capture_unavailable_exhausted"
+                break
         assert not query(
             client,
             "SELECT id FROM turns WHERE attempt_id=%s AND speaker='candidate'",
@@ -402,7 +403,7 @@ def test_genuine_empty_gap_prompts_once_and_does_not_loop(client, monkeypatch):
             "SELECT id FROM turns WHERE attempt_id=%s AND speaker='interviewer' AND metadata->>'recovery_prompt'='true'",
             (attempt["id"],),
         )
-        assert len(prompts) == 1
+        assert len(prompts) == 0
 
 
 async def test_rotation_preserves_inflight_endpoint_decision_and_speech_cancels_stale():

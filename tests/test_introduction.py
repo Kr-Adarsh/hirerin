@@ -24,16 +24,13 @@ class WelcomeReadyModels(FakeModels):
         if context["phase"] == "welcome":
             self.calls.append(messages)
             self.welcome_contexts.append((messages[0]["content"], context))
-            yield (
-                json.dumps(
-                    {
-                        "action": "ask",
-                        "objective_id": "reliable-writes",
-                        "required_question_id": "checkout-retry",
-                        "covered_question_ids": [],
-                    }
-                )
-                + "\n"
+            yield json.dumps(
+                {
+                    "action": "ask",
+                    "objective_id": "reliable-writes",
+                    "required_question_id": "checkout-retry",
+                    "spoken_text": "",
+                }
             )
             return
         async for chunk in super().stream(messages, provider=provider, metric=metric):
@@ -298,7 +295,7 @@ def test_spoken_introduction_uses_single_interviewer_call_and_cannot_satisfy_evi
     assert len(models.calls) == 1
     assert len(models.welcome_contexts) == 1
     policy, context = models.welcome_contexts[0]
-    assert "unscored welcome/readiness phase" in policy
+    assert "Welcome phase (unscored)" in policy
     assert context["recent_transcript"][-1]["conversation_kind"] == "introduction"
     assert set(context["state"]["permitted_actions"]) <= {
         "ask",
@@ -481,8 +478,13 @@ def test_begin_without_required_questions_uses_interviewer_for_first_objective(c
     async def stream(messages, **kwargs):
         context = json.loads(messages[1]["content"])
         assert context["phase"] == "welcome"
-        yield json.dumps({"action": "ask", "objective_id": "reliable-writes"}) + "\n"
-        yield "For reliable writes and retries, what reliability problem have you investigated?"
+        yield json.dumps(
+            {
+                "action": "ask",
+                "objective_id": "reliable-writes",
+                "spoken_text": "For reliable writes and retries, what reliability problem have you investigated?",
+            }
+        )
 
     monkeypatch.setattr(client.app.state.models, "stream", stream)
     with socket(client, share) as ws:

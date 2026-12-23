@@ -26,7 +26,7 @@ def test_saved_answer_recovers_after_primary_and_first_fallback_fail(client, mon
         snapshots.append(messages)
         if len(calls) < 3:
             raise ProviderError("model_stream_failed")
-        yield '{"action":"probe","answer_decision":"probe","unresolved_aspect":"uncertain external result","decision_reason":"External recovery remains untested."}How would you recover the uncertain external result?'
+        yield '{"action":"probe","answer_decision":"probe","unresolved_aspect":"uncertain external result","decision_reason":"External recovery remains untested.","spoken_text":"How would you recover the uncertain external result?"}'
 
     monkeypatch.setattr(client.app.state.models, "stream", stream)
     _, share = published(client)
@@ -62,7 +62,7 @@ async def test_local_followup_keeps_floor_until_mandatory_time_reserve(provider,
 
     class Model:
         async def stream(self, *args, **kwargs):
-            yield '{"action":"probe","objective_id":"ml"}Could you give an example of each learning approach?'
+            yield '{"action":"probe","objective_id":"ml","spoken_text":"Could you give an example of each learning approach?"}'
 
     events = [e async for e in action_stream(Model(), messages, state, plan, provider=provider)]
     assert events[0][1].required_question_id == ("q2" if redirect else None)
@@ -140,7 +140,7 @@ async def test_clarification_rephrases_current_topic_without_mandatory_redirect(
 
     class Model:
         async def stream(self, *args, **kwargs):
-            yield '{"action":"clarify","objective_id":"ml","input_relation":"other"}Could you explain how training differs when examples have labels versus when they do not?'
+            yield '{"action":"clarify","objective_id":"ml","input_relation":"other","spoken_text":"Could you explain how training differs when examples have labels versus when they do not?"}'
 
     events = [e async for e in action_stream(Model(), messages, state, plan, provider=provider)]
     assert events[0][1].action == "clarify"

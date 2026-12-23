@@ -312,7 +312,13 @@ def test_prompt_retains_candidate_support_rubric_and_time_without_a_question_quo
     assert "correct but brief" in messages[0]["content"]
     assert "neutral clarification" in messages[0]["content"]
     assert "Do not pad time or impose question quotas" in messages[0]["content"]
-    assert json.loads(messages[1]["content"])["competencies"] == [c.model_dump() for c in plan.competencies]
+    comps = json.loads(messages[1]["content"])["competencies"]
+    assert {c["id"] for c in comps} == {c.id for c in plan.competencies}
+    assert all(not ({"below", "limited", "partial"} & set(c)) for c in comps)
+    active_id = state.get("objective_id") or (state.get("answer_context") or {}).get("objective_id")
+    if active_id:
+        active = next(c for c in comps if c["id"] == active_id)
+        assert active["meets"] and active["exceeds"]
 
 
 @pytest.mark.parametrize("provider", ["groq", "gemini"])

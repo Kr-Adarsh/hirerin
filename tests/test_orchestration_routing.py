@@ -219,10 +219,9 @@ def test_action_correction_reuses_provider_and_saved_answer_without_service_erro
     async def stream(messages, provider="groq", metric=None):
         calls.append(provider)
         if len(calls) == 1:
-            yield '{"action":"probe"}This invalid action must not play.'
+            yield '{"action":"probe","spoken_text":"This invalid action must not play."}'
         else:
-            yield '{"action":"probe","answer_decision":"probe","unresolved_aspect":"uncertain external outcome","decision_reason":"The external operation may have succeeded."}'
-            yield "What would you do if the external operation succeeded before your server crashed?"
+            yield '{"action":"probe","answer_decision":"probe","unresolved_aspect":"uncertain external outcome","decision_reason":"The external operation may have succeeded.","spoken_text":"What would you do if the external operation succeeded before your server crashed?"}'
 
     monkeypatch.setattr(client.app.state.models, "stream", stream)
     _, share = published(client)

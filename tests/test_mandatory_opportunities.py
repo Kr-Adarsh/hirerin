@@ -243,7 +243,7 @@ async def test_generated_competency_question_is_validated_before_playback(questi
     events = [
         e
         async for e in action_stream(
-            Stream('{"action":"ask","objective_id":"py"}\n' + question),
+            Stream(json.dumps({"action": "ask", "objective_id": "py", "spoken_text": question})),
             [],
             state(plan, turns),
             plan,
@@ -261,7 +261,7 @@ async def test_targeted_question_provider_failure_uses_fallback_without_partial_
 
     class Failure:
         async def stream(self, messages, provider="groq"):
-            yield '{"action":"ask","objective_id":"py"}\nIn Python, how'
+            yield '{"action":"ask","objective_id":"py","required_question_id":null,"input_relation":"answer","wait_seconds":null,"assessment_anchor":null,"spoken_text":"In Python, how'
             raise ProviderError("upstream_failed")
 
     plan = demo_plan()

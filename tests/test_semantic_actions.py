@@ -68,7 +68,7 @@ async def test_fragmented_header_only_listen_is_accepted():
             "action": "listen",
             "objective_id": "topic-a",
             "required_question_id": None,
-            "covered_question_ids": [],
+            "spoken_text": "",
         }
     )
     chunks = [header[i : i + 5] for i in range(0, len(header), 5)] + ["  \n"]
@@ -87,10 +87,10 @@ async def test_listen_discards_same_chunk_trailing_speech_and_closes_upstream_im
         async def stream(self, messages, provider="groq"):
             try:
                 yield (
-                    json.dumps({"action": "listen", "objective_id": "topic-a"})
-                    + "\nDo not speak this trailing question. Keep going?"
+                    '{"action":"listen","objective_id":"topic-a","required_question_id":null,'
+                    '"input_relation":"continuation","wait_seconds":null,"assessment_anchor":null,'
+                    '"spoken_text":"Do not speak this trailing question. Keep going?"}'
                 )
-                raise AssertionError("Upstream body after listen header must not be consumed")
             finally:
                 closed.append(True)
 
@@ -107,6 +107,7 @@ async def test_listen_cannot_advance_covered_question_ids():
             "action": "listen",
             "objective_id": "topic-a",
             "covered_question_ids": ["topic-q"],
+            "spoken_text": "",
         }
     )
     events = [e async for e in action_stream(ChunkProvider([header]), [], make_state(), sample_plan())]
@@ -117,7 +118,7 @@ async def test_listen_cannot_advance_covered_question_ids():
 
 
 async def test_forbidden_listen_when_not_permitted_raises_without_emitting():
-    output = json.dumps({"action": "listen", "objective_id": "topic-a"}) + "\nUnwanted text."
+    output = json.dumps({"action": "listen", "objective_id": "topic-a", "spoken_text": "Unwanted text."})
     for forbidden_state in (
         make_state(permitted_actions=["ask", "probe", "clarify", "wait", "move_on", "finish"]),
         make_state(remaining_seconds=0),
@@ -137,15 +138,15 @@ async def test_forbidden_listen_when_not_permitted_raises_without_emitting():
     ],
 )
 async def test_ordinary_completed_ask_and_probe_emit_action_and_phrase(action_name, spoken):
-    header = json.dumps(
+    payload = json.dumps(
         {
             "action": action_name,
             "objective_id": "topic-a",
             "required_question_id": "topic-q" if action_name == "ask" else None,
-            "covered_question_ids": [],
+            "spoken_text": spoken,
         }
     )
-    chunks = [header, "\n", spoken]
+    chunks = [payload[:30], payload[30:]]
     events = [e async for e in action_stream(ChunkProvider(chunks), [], make_state(), sample_plan())]
     assert events[0][0] == "action"
     assert events[0][1].action == action_name
@@ -153,17 +154,18 @@ async def test_ordinary_completed_ask_and_probe_emit_action_and_phrase(action_na
 
 
 async def test_wait_preserves_brief_spoken_acknowledgment():
-    header = json.dumps(
+    ack = "Take your time."
+    payload = json.dumps(
         {
             "action": "wait",
             "objective_id": "topic-a",
             "wait_seconds": 15,
             "covered_question_ids": ["topic-q"],
+            "spoken_text": ack,
         }
     )
-    ack = "Take your time."
     events = [
-        e async for e in action_stream(ChunkProvider([header, "\n", ack]), [], make_state(), sample_plan())
+        e async for e in action_stream(ChunkProvider([payload[:25], payload[25:]]), [], make_state(), sample_plan())
     ]
     assert events[0][0] == "action"
     assert events[0][1].action == "wait"
