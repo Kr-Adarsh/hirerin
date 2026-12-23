@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import contextlib
+import inspect
 import json
 import logging
 import time
@@ -9,6 +10,7 @@ import anyio
 from psycopg.types.json import Jsonb
 
 from backend.controller import (
+    CLOSING,
     INTRODUCTION,
     WELCOME_PREFIX,
     action_stream,
@@ -17,12 +19,19 @@ from backend.controller import (
     route_event,
     welcome_text,
 )
-from backend.conversation import exposed, question_context, recovery_only
-from backend.coverage import targeted_question
+from backend.conversation import exposed, question_context, recovery_only, requested_move_on
+from backend.coverage import next_unanswered_planned_question, requested_end, targeted_question
 from backend.db import Conflict, digest, now
 from backend.exploration import ProgressionError, followup_lineage
-from backend.models import AnalysisInput, AnalysisResult, LiveAction, Plan, identifier
-from backend.providers import ProviderError
+from backend.models import (
+    AnalysisInput,
+    AnalysisResult,
+    LiveAction,
+    Plan,
+    build_live_turn_schema,
+    identifier,
+)
+from backend.providers import ProviderError, RetryBudget
 from backend.voice import SpeechInput
 
 log = logging.getLogger(__name__)
@@ -55,6 +64,101 @@ def required_id(plan, turn, answer=None):
         or turn["text"] in (question.text.strip(), f"{INTRODUCTION} {question.text.strip()}")
     ):
         return question.id
+    return None
+
+
+def safe_plan_fallback(
+    plan,
+    state,
+    last_candidate,
+    control,
+    repeat,
+    welcoming,
+    objective,
+    *,
+    allow_exploration=False,
+    turns=None,
+):
+    """Return a deterministic repeat, next unanswered planned question, or polite close when safe.
+
+    Never re-asks or generically rewraps an already-answered question.
+    Allows clean, finalized introduction turns to advance to the first planned question
+    instead of trapping the candidate in silence during welcome.
+    Preserves finalized answers with completion_state='pending' (normal pre-classification state),
+    while blocking uncertain, unfinished, held, thinking, or explicit-control turns
+    unless the candidate explicitly requested to move on.
+    """
+    if (
+        repeat
+        or control is not None
+        or state.get("remaining_seconds", 0) <= 0
+        or state.get("candidate_requested_end")
+    ):
+        return None
+    active_turns = turns if turns is not None else state.get("conversation", [])
+    move_on_requested = False
+    skip_turn_id = None
+    skip_lineage_id = None
+    if last_candidate:
+        meta = last_candidate.get("metadata", {})
+        move_on_requested = requested_move_on(last_candidate.get("text", ""))
+        if requested_end(last_candidate.get("text", "")):
+            return None
+        if meta.get("completion_state") in {"held", "incomplete", "recognizing"}:
+            return None
+        if meta.get("conversation_kind") == "repeat":
+            repeated = state.get("repeat_turn")
+            if repeated and repeated.get("text"):
+                return (
+                    LiveAction(
+                        action="repeat",
+                        objective_id=repeated.get("metadata", {}).get("objective_id") or objective,
+                        required_question_id=repeated.get("metadata", {}).get("required_question_id"),
+                    ),
+                    repeated["text"],
+                    None,
+                )
+            return None
+        blocked_kinds = (
+            {"thinking", "clarification", "recovery", "other"}
+            if welcoming
+            else {"thinking", "clarification", "recovery", "other", "introduction"}
+        )
+        if not move_on_requested and (
+            meta.get("uncertain")
+            or meta.get("unfinished")
+            or meta.get("continuation_incomplete")
+            or meta.get("conversation_kind") in blocked_kinds
+            or recovery_only(last_candidate.get("text", ""), after_recovery=bool(meta.get("after_recovery")))
+        ):
+            return None
+        if move_on_requested:
+            skip_turn_id = meta.get("answer_to_turn_id")
+            if skip_turn_id:
+                matched = next((t for t in active_turns if t["id"] == skip_turn_id), None)
+                if matched:
+                    skip_lineage_id = matched.get("metadata", {}).get("question_lineage_id")
+    elif welcoming:
+        return None
+    nxt = next_unanswered_planned_question(
+        plan,
+        state.get("covered_questions", []) + state.get("unanswered_required_ids", []),
+        active_turns,
+        skip_turn_id=skip_turn_id,
+        skip_lineage_id=skip_lineage_id,
+    )
+    if nxt and nxt.get("text", "").strip():
+        return (
+            LiveAction(
+                action="ask",
+                objective_id=nxt.get("objective_id") or objective,
+                required_question_id=nxt.get("required_question_id"),
+            ),
+            nxt["text"].strip(),
+            nxt,
+        )
+    # Never let a transient provider failure close an interview while time remains;
+    # only the clock, explicit candidate action, or LLM finish + audit_completion may close.
     return None
 
 
@@ -98,6 +202,12 @@ class VoiceSession:
         self.current_control = None
         self.last_delivered_id = None
         self.recovery_prompted_target = None
+        self.capture_skipped_target = None
+        self.pending_capture_skip_target = None
+        self.skipping = False
+        self.last_skipped_turn_id = None
+        self.consecutive_delays = 0
+        self.last_delay_target = None
 
     async def send(self, event, generation=None):
         async with self.send_lock:
@@ -134,10 +244,16 @@ class VoiceSession:
         self.quiet_blocked = True
         self.quiet_version += 1
         await self.interrupt()
-        await self.send({"type": "error", "code": exc.code, "message": str(exc), "retryable": True})
         await self.metric("provider_error", 1)
         await self.metric("provider_error:" + exc.code, 1)
         log.warning("voice_provider_error code=%s", exc.code)
+        # Send only calm, nontechnical recovery wording to the candidate (never internal codes).
+        public_message = (
+            "We could not confirm your introduction yet. Please try Begin questions again."
+            if exc.code == "introduction_capture_failed"
+            else "We ran into a brief interruption. Your saved answers are safe; please continue when ready."
+        )
+        await self.send({"type": "error", "code": exc.code, "message": public_message, "retryable": True})
         await self.send({"type": "state", "state": "listening"})
 
     async def input_state(self, state, arm=True):
@@ -294,7 +410,7 @@ class VoiceSession:
         if not text.strip():
             return
         metadata = self.associated_metadata(metadata)
-        if self.welcoming:
+        if self.welcoming and not metadata.get("conversation_kind"):
             metadata = {**metadata, "conversation_kind": "introduction"}
         attempt = await self.store.attempt(self.attempt_id)
         if not attempt or attempt["status"] != "active":
@@ -309,41 +425,64 @@ class VoiceSession:
         if row:
             await self.metric("voice_checkpoint", 1)
 
-    async def speech_notice(self, code):
-        # Notice only: never interrupt the candidate, replay a question or invoke the model.
-        self.quiet_blocked = True
-        await self.metric("speech_unavailable_notice", 1)
-        target = self.answer_question_id or self.listening_target
-        incident = (
-            await self.store.begin_recovery(self.attempt_id, self.owner, target)
-            if code == "speech_unavailable"
-            else None
-        )
-        can_prompt = (
-            code == "speech_unavailable"
-            and not self.ending
-            and not self.closed
-            and self.recovery_prompted_target != target
-            and not (self.input and getattr(self.input, "busy", False))
-            and not (incident and incident.get("resolved"))
-        )
-        previous_incident = await self.store.one(
-            """SELECT id FROM turns WHERE attempt_id=%s AND metadata->>'recovery_prompt'='true'
-            AND metadata->>'recovery_target'=%s LIMIT 1""",
+    async def _has_substantive_answer_for(self, target):
+        if not target:
+            return False
+        if self.input:
+            if any(
+                r.get("text", "").strip() and not recovery_only(r["text"])
+                for r in getattr(self.input, "recognitions", [])
+            ) or any(
+                text.strip() and not recovery_only(text)
+                for text, _ in getattr(self.input, "segments", [])
+            ):
+                return True
+        rows = await self.store.all(
+            """SELECT text, metadata FROM turns WHERE attempt_id=%s AND speaker='candidate'
+            AND metadata->>'answer_to_turn_id'=%s""",
             (self.attempt_id, target),
         )
-        if previous_incident:
-            can_prompt = False
-            self.recovery_prompted_target = target
-        message = (
-            "Some audio could not be captured. Please briefly repeat what you wanted to share."
-            if can_prompt
-            else "Some speech could not be recovered. Your saved words are safe. Please continue; Rin will keep listening."
+        return any(
+            r["text"].strip()
+            and not recovery_only(r["text"], after_recovery=bool(r["metadata"].get("after_recovery")))
+            and r["metadata"].get("conversation_kind")
+            not in {"thinking", "repeat", "clarification", "recovery", "other", "introduction"}
+            for r in rows
         )
-        await self.send({"type": "speech_notice", "code": code, "message": message})
-        if can_prompt and self.input and getattr(self.input, "recovery_prompted", False):
-            self.recovery_prompted_target = target
-            await self.launch_response(control="speech_gap")
+
+    async def _handle_capture_loss(self, target):
+        if self.ending or self.closed or not target:
+            return
+        if self.capture_skipped_target == target:
+            return
+        if await self._has_substantive_answer_for(target):
+            return
+        # Record capture failure internally without penalizing or warning the candidate.
+        await self.store.execute(
+            """UPDATE turns SET metadata=metadata||'{"capture_failed":true}'
+            WHERE id=%s AND attempt_id IN (
+                SELECT id FROM attempts WHERE id=%s AND owner_id=%s AND status='active'
+            )""",
+            (target, self.attempt_id, self.owner),
+        )
+        await self.metric("stt_capture_failed_skipped", 1)
+        self.capture_skipped_target = target
+        self.pending_capture_skip_target = None
+        await self.launch_response(control="capture_skip")
+
+    async def speech_notice(self, code):
+        # Modified A: eliminate automatic audio-recovery repeat requests and candidate-facing capture warnings.
+        await self.metric("speech_unavailable_notice", 1)
+        if code != "speech_unavailable" or self.ending or self.closed:
+            return
+        target = self.answer_question_id or self.listening_target
+        if not target:
+            return
+        if self.input and getattr(self.input, "busy", False):
+            # Reconcile only after the candidate finishes speaking.
+            self.pending_capture_skip_target = target
+            return
+        await self._handle_capture_loss(target)
 
     async def answer(self, text, metadata, request_id=None):
         metadata = self.associated_metadata(metadata)
@@ -357,19 +496,19 @@ class VoiceSession:
         )
         if after_recovery:
             metadata["after_recovery"] = True
-        if recovery_only(text, after_recovery=after_recovery):
+        if recovery_only(text, after_recovery=after_recovery) and not requested_move_on(text):
             metadata["conversation_kind"] = "recovery"
         if not text.strip():
-            # Never persist empty captures as candidate turns or loop recovery prompts.
+            # Ignore empty captures without speech loss; reconcile genuine loss silently.
             if metadata.get("continuation_incomplete") and not self.ending and not self.closed:
                 target = metadata.get("answer_to_turn_id") or self.listening_target
-                if self.recovery_prompted_target != target and not getattr(self.input, "busy", False):
-                    self.recovery_prompted_target = target
-                    await self.launch_response(control="speech_gap")
+                await self._handle_capture_loss(target)
             return
+        self.pending_capture_skip_target = None
+        self.capture_skipped_target = None
         if len(text) > self.settings.max_answer_chars:
             raise ProviderError("answer_too_long", "Please split this answer into shorter parts.")
-        if self.welcoming:
+        if self.welcoming and not metadata.get("conversation_kind"):
             metadata = {**metadata, "conversation_kind": "introduction"}
         request_id = request_id or metadata.get("input_request_id")
         if request_id and not metadata.get("voice_answer_id"):
@@ -476,6 +615,10 @@ class VoiceSession:
     async def respond(self, generation, repeat=False, control=None):
         started = time.monotonic()
         last_candidate = None
+        fallback_reason = None
+        fallback_delivered = False
+        recovery_outcome = "cancelled"
+        failure_category = None
         event = "explicit_repeat" if repeat else control or "candidate_answer"
         if control in {"crash_resume", "generation_retry"}:
             control = None
@@ -600,6 +743,43 @@ class VoiceSession:
                     if required
                     else None
                 )
+            elif control in {"capture_skip", "next_question"}:
+                skip_turn_id = (
+                    self.last_skipped_turn_id
+                    if control == "next_question"
+                    else self.capture_skipped_target
+                )
+                skip_lineage_id = None
+                if skip_turn_id:
+                    matched = next((t for t in turns if t["id"] == skip_turn_id), None)
+                    if matched:
+                        skip_lineage_id = matched.get("metadata", {}).get("question_lineage_id")
+                nxt = next_unanswered_planned_question(
+                    plan,
+                    state["covered_questions"] + state["unanswered_required_ids"],
+                    turns,
+                    skip_turn_id=skip_turn_id,
+                    skip_lineage_id=skip_lineage_id,
+                )
+                if nxt:
+                    fixed = nxt["text"]
+                    fixed_action = LiveAction(
+                        action="ask",
+                        objective_id=nxt["objective_id"] or objective,
+                        required_question_id=nxt["required_question_id"],
+                    )
+                else:
+                    fixed = CLOSING
+                    fixed_action = LiveAction(
+                        action="finish",
+                        objective_id=objective,
+                        decision_reason="No unanswered planned questions remain.",
+                    )
+                    state["finish_reason_override"] = (
+                        "candidate_next_exhausted"
+                        if control == "next_question"
+                        else "capture_unavailable_exhausted"
+                    )
             elif control == "speech_gap":
                 fixed = "Some audio could not be captured. Please briefly repeat what you wanted to share, or continue when ready."
                 fixed_action = LiveAction(action="wait", objective_id=objective)
@@ -663,149 +843,342 @@ class VoiceSession:
             ):
                 analysis = {**analysis, "suggested_probe": None, "open_questions": [], "historical": True}
             messages = live_context(attempt, turns, state, analysis)
-            state["completion_review_timeout"] = self.settings.model_timeout
+            live_ceiling = min(
+                getattr(self.settings, "live_recovery_timeout_seconds", 9.0),
+                2 * self.settings.model_timeout + 1,
+                max(0.5, remaining),
+            )
+            state["completion_review_timeout"] = min(self.settings.model_timeout, live_ceiling)
             await self.metric("response_context_ms", (time.monotonic() - started) * 1000)
+            fallback_reason = None
+            fallback_delivered = False
+            recovery_outcome = "primary_ok"
+            failure_category = None
 
             async def produce():
+                nonlocal fallback_reason, fallback_delivered, recovery_outcome, failure_category
+                spoken = False
                 try:
                     if fixed:
+                        recovery_outcome = "fixed_control"
                         await queue.put(("action", fixed_action))
                         await queue.put(("phrase", fixed))
                     else:
-                        spoken = False
 
                         async def first_token():
                             await self.metric("model_first_token_ms", (time.monotonic() - started) * 1000)
 
-                        async def generate(provider):
+                        async def generate(provider, remaining_budget):
                             nonlocal spoken
                             pending_action = None
+                            first_token_seen = False
+                            gen_started = time.monotonic()
+                            first_phrase_window = min(5.0, self.settings.model_timeout, max(0.05, remaining_budget))
                             # Bound silence before any speakable phrase, including
                             # a stream that keeps sending metadata or a partial header.
-                            async with asyncio.timeout(min(5, self.settings.model_timeout)) as deadline:
-                                initial_deadline = deadline.when()
+                            try:
+                                async with asyncio.timeout(first_phrase_window) as deadline:
+                                    initial_deadline = deadline.when()
 
-                                async def progressing():
-                                    await first_token()
-                                    # A provider that starts near the startup limit
-                                    # gets a bounded framing window, never an
-                                    # unlimited extension for trickled metadata.
-                                    framing = min(2, self.settings.model_timeout)
-                                    deadline.reschedule(
-                                        max(
-                                            initial_deadline,
-                                            min(
-                                                initial_deadline + framing,
-                                                asyncio.get_running_loop().time() + framing,
-                                            ),
-                                        )
-                                    )
-
-                                attempt_messages = messages
-                                if state.get("generation_feedback"):
-                                    attempt_messages = [
-                                        {
-                                            **messages[0],
-                                            "content": messages[0]["content"]
-                                            + "\nBackend correction for this saved answer: "
-                                            + state["generation_feedback"],
-                                        },
-                                        messages[1],
-                                    ]
-                                async with contextlib.aclosing(
-                                    action_stream(
-                                        self.models,
-                                        attempt_messages,
-                                        state,
-                                        plan,
-                                        provider=provider,
-                                        on_token=progressing,
-                                        metric=self.metric,
-                                    )
-                                ) as stream:
-                                    async for kind, value in stream:
-                                        if kind == "completion_review":
-                                            # Only this explicit bounded phase may
-                                            # extend the normal first-phrase budget.
-                                            deadline.reschedule(
-                                                asyncio.get_running_loop().time()
-                                                + self.settings.model_timeout
-                                                + 0.1
+                                    async def progressing():
+                                        nonlocal first_token_seen
+                                        first_token_seen = True
+                                        await first_token()
+                                        # A provider that starts near the startup limit
+                                        # gets a bounded framing window, never an
+                                        # unlimited extension for trickled metadata.
+                                        framing = min(2, self.settings.model_timeout)
+                                        deadline.reschedule(
+                                            max(
+                                                initial_deadline,
+                                                min(
+                                                    initial_deadline + framing,
+                                                    asyncio.get_running_loop().time() + framing,
+                                                ),
                                             )
-                                            continue
-                                        if kind == "action":
-                                            pending_action = value
-                                            continue
-                                        if kind == "phrase":
-                                            if pending_action:
-                                                await queue.put(("action", pending_action))
-                                                pending_action = None
-                                            spoken = True
-                                            deadline.reschedule(None)
-                                        await queue.put((kind, value))
-                                    # A header-only listen is complete. Other headers cannot
-                                    # mutate progression until the provider produces speech.
-                                    if pending_action and pending_action.action == "listen":
-                                        await queue.put(("action", pending_action))
+                                        )
 
-                        providers = (
-                            ["groq", "gemini", "gemini"]
-                            if any(p.startswith("gemini:") for p in self.models.pools)
-                            else ["groq", "groq"]
+                                    attempt_messages = messages
+                                    if state.get("generation_feedback"):
+                                        attempt_messages = [
+                                            {
+                                                **messages[0],
+                                                "content": messages[0]["content"]
+                                                + "\nBackend correction for this saved answer: "
+                                                + state["generation_feedback"],
+                                            },
+                                            messages[1],
+                                        ]
+                                    phrase_emitted = False
+                                    async with contextlib.aclosing(
+                                        action_stream(
+                                            self.models,
+                                            attempt_messages,
+                                            state,
+                                            plan,
+                                            provider=provider,
+                                            on_token=progressing,
+                                            metric=self.metric,
+                                        )
+                                    ) as stream:
+                                        async for kind, value in stream:
+                                            if kind == "completion_review":
+                                                # Keep completion review inside the shared live budget.
+                                                deadline.reschedule(
+                                                    asyncio.get_running_loop().time()
+                                                    + min(
+                                                        self.settings.model_timeout + 0.1,
+                                                        max(0.1, budget.remaining()),
+                                                    )
+                                                )
+                                                continue
+                                            if kind == "action":
+                                                pending_action = value
+                                                continue
+                                            if kind == "phrase":
+                                                phrase_emitted = True
+                                                if pending_action:
+                                                    await queue.put(("action", pending_action))
+                                                    pending_action = None
+                                                spoken = True
+                                                deadline.reschedule(None)
+                                            await queue.put((kind, value))
+                                        # A header-only listen is complete. Other headers without spoken text
+                                        # must retry or fall back instead of exiting produce() silently.
+                                        if pending_action and pending_action.action == "listen":
+                                            await queue.put(("action", pending_action))
+                                        elif not phrase_emitted:
+                                            raise ProviderError(
+                                                "empty_spoken_response",
+                                                category="invalid_output",
+                                                retryable=True,
+                                            )
+                            except TimeoutError:
+                                log.warning(
+                                    "live_first_phrase_timeout %s",
+                                    json.dumps(
+                                        {
+                                            "provider": provider,
+                                            "timeout_window_ms": round(first_phrase_window * 1000, 1),
+                                            "elapsed_ms": round((time.monotonic() - gen_started) * 1000, 1),
+                                            "first_token_seen": first_token_seen,
+                                            "spoken": spoken,
+                                        }
+                                    ),
+                                )
+                                raise
+
+                        budget = RetryBudget(
+                            max_attempts=3,
+                            deadline_mono=time.monotonic() + live_ceiling,
+                            base_delay=getattr(self.settings, "live_retry_base_seconds", 0.25),
+                            max_delay=getattr(self.settings, "live_retry_max_seconds", 1.5),
                         )
-                        fits = getattr(self.models, "live_context_fits", None)
-                        if fits and not fits("groq", messages) and providers[1] == "gemini":
-                            providers = ["gemini", "gemini"]
-                            await self.metric("live_context_routed_to_gemini", 1)
-                        async with asyncio.timeout(
-                            min(2 * self.settings.model_timeout + 1, max(1, remaining))
-                        ):
+                        state["completion_review_remaining"] = budget.remaining
+                        turn_schema = build_live_turn_schema(plan, state)
+
+                        def _supports_kw(fn, name):
+                            try:
+                                params = inspect.signature(fn).parameters
+                            except (TypeError, ValueError):
+                                return False
+                            return name in params or any(
+                                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+                            )
+
+                        picker = getattr(self.models, "pick_live_providers", None)
+                        if picker:
+                            pick_kwargs = {"max_attempts": budget.max_attempts, "metric": self.metric}
+                            if _supports_kw(picker, "response_schema"):
+                                pick_kwargs["response_schema"] = turn_schema
+                            providers = await picker(messages, **pick_kwargs)
+                        else:
+                            primary = getattr(self.settings, "live_interview", "groq")
+                            secondary = "gemini" if primary == "groq" else "groq"
+                            has_secondary = any(
+                                p.startswith(secondary + ":") for p in self.models.pools
+                            )
+                            providers = (
+                                [primary, secondary, secondary]
+                                if has_secondary
+                                else [primary, primary]
+                            )
+                            fits = getattr(self.models, "live_context_fits", None)
+                            if fits:
+                                fit_ok = (
+                                    fits(primary, messages, response_schema=turn_schema)
+                                    if _supports_kw(fits, "response_schema")
+                                    else fits(primary, messages)
+                                )
+                                if not fit_ok and has_secondary:
+                                    providers = [secondary, secondary]
+                                    await self.metric("live_context_routed_to_" + secondary, 1)
+                        last_exc = ProviderError("capacity_full", category="rate_limit", retryable=True)
+                        same_retry_index = 0
+                        async with asyncio.timeout(max(0.1, budget.remaining())):
                             for index, provider in enumerate(providers):
+                                if budget.remaining() <= 0:
+                                    last_exc = ProviderError("live_first_phrase_timeout", category="timeout", retryable=True)
+                                    break
                                 try:
                                     for correction in range(2):
                                         try:
-                                            await generate(provider)
+                                            await generate(provider, budget.remaining())
                                             break
                                         except ProgressionError as decision:
                                             await self.metric("progression_correction:" + decision.code, 1)
-                                            if correction or spoken:
-                                                raise ProviderError("response_delayed") from decision
+                                            if correction or spoken or budget.remaining() <= 0.25:
+                                                raise ProviderError("response_delayed", category="invalid_output") from decision
+                                            # Skip same-provider corrective retry immediately when its quota window cannot fit.
+                                            cap_check = getattr(self.models, "has_live_capacity", None)
+                                            if (
+                                                index < len(providers) - 1
+                                                and providers[index + 1] != provider
+                                                and cap_check
+                                                and not await (
+                                                    cap_check(provider, messages, response_schema=turn_schema)
+                                                    if _supports_kw(cap_check, "response_schema")
+                                                    else cap_check(provider, messages)
+                                                )
+                                            ):
+                                                raise ProviderError(
+                                                    "minute_quota", category="rate_limit", retryable=True
+                                                ) from decision
                                     if index:
                                         await self.metric("response_recovery_success", 1)
+                                        recovery_outcome = (
+                                            "fallback_provider_ok"
+                                            if provider != providers[0]
+                                            else "retry_ok"
+                                        )
+                                    last_exc = None
                                     break
                                 except (ProviderError, TimeoutError) as failure:
                                     exc = (
                                         failure
                                         if isinstance(failure, ProviderError)
-                                        else ProviderError("live_first_phrase_timeout")
+                                        else ProviderError("live_first_phrase_timeout", category="timeout", retryable=True)
                                     )
+                                    last_exc = exc
+                                    failure_category = exc.category
                                     await self.metric("response_attempt_error:" + exc.code, 1)
+                                    await self.metric("response_failure_category:" + exc.category, 1)
                                     if isinstance(failure, TimeoutError):
                                         await self.metric("live_first_phrase_timeout", 1)
                                     if spoken or index == len(providers) - 1:
-                                        raise exc
-                                    if index == 0 and providers[1] != provider:
+                                        break
+                                    next_provider = providers[index + 1]
+                                    if next_provider != provider:
+                                        # Switch immediately to a healthy alternative provider with zero sleep.
+                                        same_retry_index = 0
                                         await self.metric("live_model_fallback", 1)
                                     else:
-                                        # Never retry deterministic per-request or
-                                        # exhausted-account limits on the same provider.
-                                        if exc.code in {"context_budget", "daily_quota", "not_configured"}:
-                                            raise exc
+                                        if exc.code in {
+                                            "context_budget",
+                                            "daily_quota",
+                                            "not_configured",
+                                            "auth_isolated",
+                                        } or exc.category == "auth":
+                                            break
+                                        delay = budget.next_delay(
+                                            same_retry_index, retry_after=exc.retry_after
+                                        )
+                                        same_retry_index += 1
+                                        if delay is None:
+                                            break
                                         await self.metric("response_saved_answer_retry", 1)
+                                        await self.metric(f"provider_retry_delay_ms:{provider}", delay * 1000)
+                                        log.warning(
+                                            "response_recovery provider=%s code=%s category=%s attempt=%s delay_ms=%.1f",
+                                            provider,
+                                            exc.code,
+                                            exc.category,
+                                            index + 1,
+                                            delay * 1000,
+                                        )
+                                        if delay > 0:
+                                            await asyncio.sleep(delay)
+                                        continue
                                     log.warning(
-                                        "response_recovery provider=%s code=%s attempt=%s",
+                                        "response_recovery provider=%s code=%s category=%s attempt=%s switch_to=%s",
                                         provider,
                                         exc.code,
+                                        exc.category,
                                         index + 1,
+                                        next_provider,
                                     )
+                        if last_exc is not None:
+                            if not spoken:
+                                delay_target = self.answer_question_id or self.listening_target
+                                prior_delay = (
+                                    self.consecutive_delays >= 1 and self.last_delay_target == delay_target
+                                )
+                                allow_exp = prior_delay or last_exc.category == "invalid_output"
+                                fallback = safe_plan_fallback(
+                                    plan,
+                                    state,
+                                    last_candidate,
+                                    control,
+                                    repeat,
+                                    self.welcoming,
+                                    objective,
+                                    allow_exploration=allow_exp,
+                                )
+                                if fallback:
+                                    fb_action, fb_text, _ = fallback
+                                    fallback_reason = last_exc.code
+                                    fallback_delivered = True
+                                    failure_category = last_exc.category
+                                    recovery_outcome = "plan_fallback"
+                                    if fb_action.action == "finish":
+                                        state["finish_reason_override"] = "questions_exhausted_fallback"
+                                    self.consecutive_delays = 0
+                                    self.last_delay_target = None
+                                    await queue.put(("action", fb_action))
+                                    await queue.put(("phrase", fb_text))
+                                    await queue.put(("end", None))
+                                    return
+                            raise last_exc
                     await queue.put(("end", None))
                 except TimeoutError:
-                    await queue.put(("error", ProviderError("response_delayed")))
+                    exc = ProviderError("live_first_phrase_timeout", category="timeout", retryable=True)
+                    failure_category = exc.category
+                    if not spoken:
+                        delay_target = self.answer_question_id or self.listening_target
+                        prior_delay = self.consecutive_delays >= 1 and self.last_delay_target == delay_target
+                        fallback = safe_plan_fallback(
+                            plan,
+                            state,
+                            last_candidate,
+                            control,
+                            repeat,
+                            self.welcoming,
+                            objective,
+                            allow_exploration=prior_delay,
+                        )
+                        if fallback:
+                            fb_action, fb_text, _ = fallback
+                            fallback_reason = exc.code
+                            fallback_delivered = True
+                            recovery_outcome = "plan_fallback"
+                            if fb_action.action == "finish":
+                                state["finish_reason_override"] = "questions_exhausted_fallback"
+                            self.consecutive_delays = 0
+                            self.last_delay_target = None
+                            await queue.put(("action", fb_action))
+                            await queue.put(("phrase", fb_text))
+                            await queue.put(("end", None))
+                            return
+                    await queue.put(("error", exc))
                 except ProviderError as exc:
+                    failure_category = exc.category
                     await queue.put(("error", exc))
                 except asyncio.CancelledError:
+                    if not fallback_delivered:
+                        recovery_outcome = "cancelled"
                     raise
                 except Exception as exc:
+                    failure_category = "internal"
                     log.error("response_producer_failed type=%s", type(exc).__name__)
                     await queue.put(("error", ProviderError("response_generation_failed")))
 
@@ -869,18 +1242,38 @@ class VoiceSession:
                                         )
                                         last_candidate["metadata"]["answer_to_turn_id"] = prior_target
                                     addressable = None
-                                elif relation in {"repeat", "recovery", "other"}:
+                                elif relation == "repeat" or (
+                                    relation == "other"
+                                    and action.action in {"wait", "listen", "repeat", "clarify"}
+                                ) or (
+                                    relation == "recovery"
+                                    and recovery_only(
+                                        last_candidate["text"],
+                                        after_recovery=bool(
+                                            last_candidate["metadata"].get("after_recovery")
+                                        ),
+                                    )
+                                ):
                                     addressable = None
                             self.current_action = action
-                            if last_candidate and not replay and control not in {"checkin", "speech_gap"}:
-                                # Classify candidate turns from the candidate's input relation, never Rin's outgoing action.
+                            if last_candidate and not replay and control not in {"checkin", "speech_gap", "capture_skip", "next_question"}:
+                                # Never let a single stray input_relation='other' overwrite a substantive
+                                # answer when the model's own action advances, probes, or finishes on it.
                                 kind = last_candidate["metadata"].get("conversation_kind")
-                                if relation in {"repeat", "recovery", "other"}:
-                                    kind = (
-                                        "thinking"
-                                        if (relation == "other" and action.action == "wait")
-                                        else relation
-                                    )
+                                if relation == "repeat" and action.action == "repeat":
+                                    kind = "repeat"
+                                elif relation == "other" and action.action == "wait":
+                                    kind = "thinking"
+                                elif relation == "other" and action.action == "clarify":
+                                    kind = "clarification"
+                                elif relation == "recovery":
+                                    if recovery_only(
+                                        last_candidate["text"],
+                                        after_recovery=bool(
+                                            last_candidate["metadata"].get("after_recovery")
+                                        ),
+                                    ):
+                                        kind = "recovery"
                                 elif kind == "recovery" and relation in {"answer", "continuation"}:
                                     kind = "recovery"
                                 if last_candidate["metadata"].get("completion_state") in {"pending", "held"}:
@@ -930,7 +1323,7 @@ class VoiceSession:
                                         ),
                                     )
                                     await self.metric("answer_decision:" + action.answer_decision, 1)
-                                if not kind and action.action not in {"wait", "repeat", "clarify"}:
+                                if not kind and not fallback_reason and action.action not in {"wait", "repeat", "clarify"}:
                                     await self.mark_addressed(attempt, addressable, technical)
                                     await self.metric("semantic_complete", 1)
                                     if self.settings.analyst_enabled and not self.ending and not self.closed:
@@ -970,13 +1363,22 @@ class VoiceSession:
                             {
                                 "replay_kind": "explicit_repeat"
                                 if repeat or action.action == "repeat"
+                                else "capture_skip"
+                                if control == "capture_skip"
+                                else "candidate_skip"
+                                if control == "next_question"
                                 else "speech_recovery"
                                 if control == "speech_gap"
+                                else "plan_fallback"
+                                if fallback_reason
                                 else "crash_resume"
                                 if replay
                                 else "generation_retry"
                                 if event == "generation_retry"
                                 else "generated",
+                                "finish_reason_override": state.get("finish_reason_override"),
+                                "degraded": bool(fallback_reason),
+                                "fallback_reason": fallback_reason,
                                 "trigger": event,
                                 "replay_of": (replay["metadata"].get("replay_of") or replay["id"])
                                 if replay
@@ -1109,35 +1511,155 @@ class VoiceSession:
                         },
                         generation,
                     )
+                elif action and action.action != "listen":
+                    # DB returned no row (closed/stale attempt); avoid mislabeling as an LLM failure.
+                    return
                 else:
-                    raise ProviderError("empty_spoken_response")
+                    raise ProviderError("empty_spoken_response", category="invalid_output", retryable=True)
             finally:
                 producer.cancel()
                 await asyncio.gather(producer, return_exceptions=True)
         except ProviderError as exc:
+            if not fallback_delivered:
+                recovery_outcome = "response_delay" if last_candidate else "error"
+            failure_category = failure_category or exc.category
             if last_candidate:
+                delay_target = self.answer_question_id or self.listening_target
+                if self.last_delay_target == delay_target:
+                    self.consecutive_delays += 1
+                else:
+                    self.last_delay_target = delay_target
+                    self.consecutive_delays = 1
                 await self.interrupt()
                 self.quiet_blocked = True
                 await self.metric("provider_error:" + exc.code, 1)
                 await self.metric("response_recovery_exhausted", 1)
-                await self.send(
-                    {
-                        "type": "response_delay",
-                        "code": exc.code,
-                        "retryable": True,
-                        "message": "Your answer is saved. Rin is taking longer to respond. You do not need to repeat it.",
-                    }
+                log.warning(
+                    "voice_turn_recovery_exhausted attempt=%s code=%s category=%s",
+                    self.attempt_id,
+                    exc.code,
+                    failure_category,
                 )
+                # Never strand a finalized non-thinking candidate turn in silent listening
+                # when no phrase has already been spoken for this turn.
+                thinking = last_candidate.get("metadata", {}).get("conversation_kind") == "thinking"
+                if (
+                    not question
+                    and not thinking
+                    and self.consecutive_delays == 1
+                    and not self.ending
+                    and not self.closed
+                ):
+                    recovery_prompt = (
+                        "I'm still here — whenever you're ready, please continue or share another example."
+                        if not unanswered
+                        else "Whenever you're ready, please continue, or select Skip question to move ahead."
+                    )
+                    rec_turn = await self.store.save_question(
+                        self.attempt_id,
+                        self.owner,
+                        f"recovery:{self.generation}:{identifier()}",
+                        recovery_prompt,
+                        self.generation,
+                        {
+                            "action": "wait",
+                            "objective_id": objective,
+                            "replay_kind": "spoken_recovery",
+                            "degraded": True,
+                            "fallback_reason": exc.code,
+                            "recovery_target": delay_target,
+                        },
+                    )
+                    if rec_turn:
+                        recovery_outcome = "spoken_recovery"
+                        self.turn = rec_turn
+                        self.current_action = LiveAction(action="wait", objective_id=objective)
+                        phrase_id = identifier()
+                        self.phrases[phrase_id] = (rec_turn["id"], len(recovery_prompt), self.generation)
+                        self.phrase_audio_ms[phrase_id] = 0
+                        await self.send(
+                            {
+                                "type": "phrase",
+                                "replay": False,
+                                "phase": "welcome" if self.welcoming else "interview",
+                                "generation": self.generation,
+                                "turn_id": rec_turn["id"],
+                                "phrase_id": phrase_id,
+                                "text": recovery_prompt,
+                                "question": recovery_prompt,
+                            },
+                            self.generation,
+                        )
+                        try:
+                            async with (
+                                self.speech.connection(self.metric)
+                                if hasattr(self.speech, "connection")
+                                else contextlib.nullcontext(self.speech)
+                            ) as rec_speech:
+                                async for pcm in rec_speech.stream(recovery_prompt, self.metric):
+                                    if not await self.send(
+                                        {
+                                            "type": "audio",
+                                            "generation": self.generation,
+                                            "phrase_id": phrase_id,
+                                            "sample_rate": getattr(self.speech, "sample_rate", 16000),
+                                            "pcm": base64.b64encode(pcm).decode(),
+                                        },
+                                        self.generation,
+                                    ):
+                                        return
+                                    self.phrase_audio_ms[phrase_id] += (
+                                        len(pcm) * 1000 / (2 * getattr(self.speech, "sample_rate", 16000))
+                                    )
+                            await self.send(
+                                {"type": "phrase_end", "generation": self.generation, "phrase_id": phrase_id},
+                                self.generation,
+                            )
+                            await self.send(
+                                {
+                                    "type": "response_end",
+                                    "generation": self.generation,
+                                    "turn_id": rec_turn["id"],
+                                    "finish": False,
+                                },
+                                self.generation,
+                            )
+                            return
+                        except ProviderError:
+                            await self.metric("spoken_recovery_tts_failed", 1)
+                await self.send({"type": "state", "state": "listening"})
             else:
                 await self.error(exc)
         except asyncio.CancelledError:
+            if not fallback_delivered:
+                recovery_outcome = "cancelled"
             raise
         except Exception as exc:
+            recovery_outcome = "error"
+            failure_category = "internal"
             log.error("voice_response_failed type=%s", type(exc).__name__)
             await self.error(ProviderError("response_failed"))
         finally:
+            total_ms = (time.monotonic() - started) * 1000
+            await self.metric("response_total_ms", total_ms)
+            await self.metric("response_recovery_outcome:" + recovery_outcome, 1)
+            log.info(
+                "response_outcome %s",
+                json.dumps(
+                    {
+                        "attempt_id": self.attempt_id,
+                        "event": event,
+                        "outcome": recovery_outcome,
+                        "failure_category": failure_category,
+                        "fallback_reason": fallback_reason,
+                        "total_ms": round(total_ms, 1),
+                    }
+                ),
+            )
             if control == "begin":
                 self.beginning = False
+            if control == "next_question":
+                self.skipping = False
             if self.response is asyncio.current_task():
                 self.response = None
 
@@ -1191,7 +1713,8 @@ class VoiceSession:
             (self.attempt_id, self.owner, self.turn["id"]),
         )
         if confirmed and self.current_action and self.current_action.action == "finish":
-            await self.finish("interviewer_complete")
+            reason = self.turn["metadata"].get("finish_reason_override") or "interviewer_complete"
+            await self.finish(reason)
         elif confirmed and self.current_action and self.turn["id"] != self.last_delivered_id:
             self.last_delivered_id = self.turn["id"]
             self.quiet_blocked = False
@@ -1204,7 +1727,15 @@ class VoiceSession:
                 await self.input_state("waiting", arm=False)
             elif self.current_action.action not in {"clarify", "repeat"}:
                 self.listening_target = self.turn["id"]
+                if not (self.input and getattr(self.input, "busy", False)):
+                    self.answer_question_id = None
                 self.recovery_prompted_target = None
+                self.capture_skipped_target = None
+                self.pending_capture_skip_target = None
+                self.skipping = False
+                self.last_skipped_turn_id = None
+                self.consecutive_delays = 0
+                self.last_delay_target = None
 
     async def analyze(self, turn):
         try:
@@ -1285,6 +1816,7 @@ class VoiceSession:
             await self.send(
                 {
                     "type": "completed",
+                    "finish_reason": reason,
                     "message": "Your interview is saved. Thank you for your time.",
                     "report_status": "processing",
                 }
@@ -1544,6 +2076,41 @@ class VoiceSession:
                                 self.silence_advancing = False
                             await self.interrupt()
                             await self.launch_response(control="begin")
+                    case "next_question":
+                        if self.welcoming or self.skipping or self.ending:
+                            continue
+                        self.skipping = True
+                        try:
+                            await self.interrupt()
+                            busy_capture = bool(self.input and getattr(self.input, "busy", False))
+                            target = (
+                                self.answer_question_id
+                                if busy_capture and self.answer_question_id
+                                else self.listening_target
+                                or (self.turn["id"] if self.turn else None)
+                                or self.answer_question_id
+                            )
+                            try:
+                                async with asyncio.timeout(4):
+                                    await self.input.finish_pending()
+                            except (ProviderError, TimeoutError, Conflict):
+                                await self.metric("skip_capture_timeout", 1)
+                            if target and not await self._has_substantive_answer_for(target):
+                                await self.store.execute(
+                                    """UPDATE turns SET metadata=metadata||'{"candidate_skipped":true}'
+                                    WHERE id=%s AND attempt_id IN (
+                                        SELECT id FROM attempts WHERE id=%s AND owner_id=%s AND status='active'
+                                    )""",
+                                    (target, self.attempt_id, self.owner),
+                                )
+                            self.last_skipped_turn_id = target
+                            await self.metric("candidate_next_question", 1)
+                            await self.launch_response(control="next_question")
+                            if not self.response or self.response.done():
+                                self.skipping = False
+                        except Exception:
+                            self.skipping = False
+                            raise
                     case "repeat" | "retry":
                         await self.interrupt()
                         if message["type"] == "repeat":

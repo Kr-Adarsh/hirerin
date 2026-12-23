@@ -66,6 +66,26 @@ _META_FILLER = re.compile(
 )
 
 
+_MOVE_ON = re.compile(
+    r"(?:^|[,.;!?]\s+)"
+    r"(?:(?:ok(?:ay)?|sure|please|um+|uh+|can you|could you|let'?s|just)\s+)*"
+    r"(?:(?:move|proceed)\s+(?:on|ahead|with)(?:\s+to)?(?:\s+(?:the\s+)?next\s+question)?|"
+    r"(?:go|continue)\s+to\s+(?:the\s+)?next\s+question|"
+    r"next\s+question|"
+    r"ask\s+(?:me\s+)?(?:another|the\s+next)\s+question|"
+    r"skip\s+(?:this|that)(?:\s+question)?)"
+    r"(?:\s+please)?[.!\s?]*$",
+    re.IGNORECASE,
+)
+
+
+def requested_move_on(text):
+    """True for standalone move-on requests or explicit trailing imperative clauses, not mid-sentence technical prose."""
+    if not text or not text.strip():
+        return False
+    return bool(_MOVE_ON.search(text.strip()))
+
+
 def recovery_only(text, *, after_recovery=False):
     if not text or not text.strip():
         return False

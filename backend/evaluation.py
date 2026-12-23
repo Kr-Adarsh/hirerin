@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import random
 import re
 import unicodedata
 
@@ -123,7 +124,7 @@ def evidence_spans(turn):
         not text.strip()
         or metadata.get("superseded_by_continuation")
         or metadata.get("conversation_kind")
-        in {"thinking", "repeat", "clarification", "introduction", "recovery", "other"}
+        in {"thinking", "repeat", "clarification", "introduction", "recovery"}
         or recovery_only(text, after_recovery=bool(metadata.get("after_recovery")))
     ):
         return []
@@ -1080,10 +1081,19 @@ async def evaluate(models, attempt, turns):
             attempt.get("id", "offline"),
             len(validation_history),
         )
-    if attempt["finish_reason"] in ("abandoned", "connection_failed"):
+    if attempt["finish_reason"] in (
+        "abandoned",
+        "connection_failed",
+        "questions_exhausted_fallback",
+        "capture_unavailable_exhausted",
+    ):
         report.needs_review.append(
-            "Interview ended with incomplete time or connection coverage: "
+            "Interview ended early due to a service or connection interruption: "
             + (attempt["finish_reason"] or "unknown")
+        )
+    if any(t.get("metadata", {}).get("capture_failed") for t in transcript):
+        report.needs_review.append(
+            "Some audio could not be captured on a question; it was skipped without penalty."
         )
     has_uncertain_gap = any(
         t["speaker"] == "candidate"
@@ -1165,7 +1175,15 @@ class EvaluationWorker:
                 "UPDATE attempts SET report=%s,status=%s WHERE id=%s AND status='processing'",
                 (
                     Jsonb(report.model_dump()),
-                    "incomplete" if attempt["finish_reason"] in ("abandoned", "deadline") else "completed",
+                    "incomplete"
+                    if attempt["finish_reason"]
+                    in (
+                        "abandoned",
+                        "deadline",
+                        "questions_exhausted_fallback",
+                        "capture_unavailable_exhausted",
+                    )
+                    else "completed",
                     attempt_id,
                 ),
             )
@@ -1175,10 +1193,14 @@ class EvaluationWorker:
             )
         except ProviderError as exc:
             final = job["attempts"] >= 2
+            delay = min(
+                300.0,
+                max(exc.retry_after or 0.0, (45.0 * job["attempts"]) * random.uniform(0.8, 1.2)),
+            )
             await self.store.execute(
                 """UPDATE evaluation_jobs SET status=%s,lease_until=NULL,
-                available_at=now()+interval '45 seconds',error_code=%s WHERE attempt_id=%s""",
-                ("failed" if final else "pending", exc.code, attempt_id),
+                available_at=now()+make_interval(secs=>%s),error_code=%s WHERE attempt_id=%s""",
+                ("failed" if final else "pending", delay, exc.code, attempt_id),
             )
             if final:
                 await self.store.execute(

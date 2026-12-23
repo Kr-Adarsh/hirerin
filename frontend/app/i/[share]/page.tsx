@@ -62,6 +62,7 @@ export default function Candidate({
   const [welcoming, setWelcoming] = useState(false);
   const [remaining, setRemaining] = useState<number | null>(null);
   const [muted, setMuted] = useState(false);
+  const [skipBusy, setSkipBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [endConfirm, setEndConfirm] = useState(false);
   const [needsGesture, setNeedsGesture] = useState(false);
@@ -137,6 +138,7 @@ export default function Candidate({
         if (event.type === "phrase" && typeof event.question === "string") {
           setResponseNotice("");
           setError("");
+          setSkipBusy(false);
           setQuestion(event.question);
           if (event.replay === false) setShowRecoveryHint(false);
         }
@@ -164,10 +166,6 @@ export default function Candidate({
             if (event.recovered === true) setShowRecoveryHint(true);
             setReconnectStopped(false);
             setError("");
-            if (event.speech_gap === true)
-              setSpeechNotice(
-                "Your recognized words are saved. Some speech before reconnecting is unavailable; please continue from the affected part.",
-              );
             setStage("active");
             setState(
               typeof event.state === "string" &&
@@ -188,18 +186,26 @@ export default function Candidate({
           setError("");
         }
         if (event.type === "speech_notice") {
-          setSpeechNotice(String(event.message));
+          // Capture gaps are handled silently on the backend without warning the candidate.
+          return;
         }
         if (event.type === "response_delay") {
+          // Keep active interview free of technical/provider delay banners.
           setError("");
           setState("listening");
-          setResponseNotice(String(event.message));
+          return;
         }
         if (event.type === "error") {
-          setError(String(event.message || "Connection error."));
           if (event.exhausted === true) {
+            setError(
+              "Connection lost. Select Resume interview to continue where you left off.",
+            );
             setReconnectStopped(true);
             setState("disconnected");
+          } else if (event.code === "introduction_capture_failed") {
+            setError(
+              "We could not confirm your introduction yet. Please try Begin questions again.",
+            );
           }
         }
         if (event.type === "unavailable") {
@@ -209,6 +215,7 @@ export default function Candidate({
         }
         if (event.type === "completed") {
           if (voice.current === client) voice.current = null;
+          setSkipBusy(false);
           setStage("done");
           setError("");
         }
@@ -906,6 +913,37 @@ export default function Candidate({
                 </span>
                 Repeat question
               </button>
+              {!welcoming && (
+                <button
+                  disabled={
+                    skipBusy ||
+                    state === "connecting" ||
+                    state === "reconnecting" ||
+                    state === "saving your last answer"
+                  }
+                  onClick={() => {
+                    if (skipBusy) return;
+                    setSkipBusy(true);
+                    voice.current?.send({ type: "next_question" });
+                  }}
+                >
+                  <span aria-hidden>
+                    <svg
+                      width="22"
+                      height="22"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.7"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <path d="M5 5l10 7-10 7V5zM19 5v14" />
+                    </svg>
+                  </span>
+                  Skip question
+                </button>
+              )}
               <button
                 className={styles.end}
                 onClick={() => setEndConfirm(true)}
@@ -1023,7 +1061,7 @@ export default function Candidate({
             className={transientWarningsVisible ? "notice" : undefined}
             role="status"
           >
-            {transientWarningsVisible && responseNotice}
+            {transientWarningsVisible && responseNotice}{" "}
             <button
               className="text-button"
               onClick={() => {
@@ -1036,30 +1074,8 @@ export default function Candidate({
           </div>
         )}
         {error && stage !== "load_error" && (
-          <div
-            className={
-              stage === "active" && canRetryTurn && !transientWarningsVisible
-                ? undefined
-                : "error"
-            }
-            role={
-              stage === "active" && canRetryTurn && !transientWarningsVisible
-                ? undefined
-                : "alert"
-            }
-          >
-            {(stage !== "active" ||
-              !canRetryTurn ||
-              transientWarningsVisible) &&
-              error}
-            {canRetryTurn && (
-              <button
-                className="text-button"
-                onClick={() => voice.current?.send({ type: "retry" })}
-              >
-                Retry saved turn
-              </button>
-            )}
+          <div className="error" role="alert">
+            {error}{" "}
             {stage === "active" && reconnectStopped && (
               <button
                 className="text-button"

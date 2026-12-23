@@ -527,6 +527,19 @@ class Store:
                 owner_id=NULL,lease_until=NULL,response_state='idle' WHERE id=%s""",
                 (reason, attempt_id),
             )
+            # Preserve finalized, verified candidate speech that was only awaiting live model
+            # classification when the interview closed; keep uncertain/unfinished/held/recognizing incomplete.
+            await conn.execute(
+                """UPDATE turns SET metadata=metadata||'{"completion_state":"complete"}'
+                WHERE attempt_id=%s AND speaker='candidate'
+                AND metadata->>'completion_state'='pending'
+                AND COALESCE((metadata->>'uncertain')::boolean,false)=false
+                AND COALESCE((metadata->>'continuation_incomplete')::boolean,false)=false
+                AND COALESCE((metadata->>'unfinished')::boolean,false)=false
+                AND COALESCE(metadata->>'acoustic_endpoint','') IN ('complete','wait')
+                AND btrim(text)!=''""",
+                (attempt_id,),
+            )
             await conn.execute(
                 """UPDATE turns SET metadata=metadata||'{"completion_state":"incomplete","unfinished":true}'
                 WHERE attempt_id=%s AND speaker='candidate' AND metadata->>'completion_state' IN ('pending','held','recognizing')""",
