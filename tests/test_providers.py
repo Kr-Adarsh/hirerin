@@ -26,7 +26,7 @@ def test_partial_stream_usage_keeps_shared_capacity_reserved_until_completion(cl
 
     model = adapter(client, monkeypatch, lambda request: httpx.Response(200, stream=Content()))
     messages = [{"role": "user", "content": "Fixture"}]
-    estimate = max(1, len(json.dumps(messages)) // 3) + 384
+    estimate = Models._estimate_input_tokens(messages) + 384
 
     async def run():
         try:
@@ -69,7 +69,7 @@ def test_only_confirmed_terminal_usage_releases_unused_reservation(client, monke
     content = "".join("data: " + json.dumps(event) + "\n\n" for event in events)
     model = adapter(client, monkeypatch, lambda request: httpx.Response(200, text=content))
     messages = [{"role": "user", "content": "Fixture"}]
-    estimate = max(1, len(json.dumps(messages)) // 3) + 384
+    estimate = Models._estimate_input_tokens(messages) + 384
 
     async def run():
         try:
