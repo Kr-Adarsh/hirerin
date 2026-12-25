@@ -55,7 +55,7 @@ def targeted_question(text, criterion):
 
 
 def opportunities(plan, turns, *, include_pending=False):
-    required, competencies, waived = set(), set(), set()
+    required, competencies, waived, capture_failed, skipped = set(), set(), set(), set(), set()
     questions = {q.id: q for q in plan.questions}
     valid_ids = {c.id for c in plan.competencies}
     active = [t for t in turns if not t.get("metadata", {}).get("superseded_by_continuation")]
@@ -95,32 +95,92 @@ def opportunities(plan, turns, *, include_pending=False):
             not in ({"held", "recognizing"} if include_pending else {"held", "recognizing", "pending"})
             for t in answers
         )
-        # A completed check-in/grace period is an opportunity, never proof of knowledge.
+        # Keep system capture failures and explicit skips distinct from silence while
+        # ensuring none of them are re-asked as unanswered mandatory items.
         skipped_silence = bool(meta.get("silence_no_response") or meta.get("silence_partial_answer"))
-        engaged = engaged or skipped_silence
-        if not engaged:
+        is_capture_failed = bool(meta.get("capture_failed"))
+        is_candidate_skipped = bool(meta.get("candidate_skipped"))
+        if not (engaged or skipped_silence or is_capture_failed or is_candidate_skipped):
             continue
         configured = questions.get(meta.get("required_question_id"))
         if configured and (
             not configured.verbatim or question["text"].strip().endswith(configured.text.strip())
         ):
-            (waived if skipped_silence else required).add(configured.id)
-            competencies.update(
-                c.id
-                for c in plan.competencies
-                if targets_criterion(question["text"], c) or configured.competency_ids == [c.id]
-            )
-        # Only server-selected elicitation targets count independently of recruiter mappings.
-        if len(plan.competencies) == 1:
-            competencies.add(plan.competencies[0].id)
-        target = meta.get("assessment_opportunity_for")
-        if target in valid_ids:
-            competencies.add(target)
+            if engaged and not skipped_silence:
+                required.add(configured.id)
+                competencies.update(
+                    c.id
+                    for c in plan.competencies
+                    if targets_criterion(question["text"], c) or configured.competency_ids == [c.id]
+                )
+            elif is_capture_failed:
+                capture_failed.add(configured.id)
+            elif is_candidate_skipped:
+                skipped.add(configured.id)
+            elif skipped_silence:
+                waived.add(configured.id)
+        if engaged:
+            # Only server-selected elicitation targets count independently of recruiter mappings.
+            if len(plan.competencies) == 1:
+                competencies.add(plan.competencies[0].id)
+            target = meta.get("assessment_opportunity_for")
+            if target in valid_ids:
+                competencies.add(target)
     return {
         "covered_questions": sorted(required),
         "elicited_competencies": sorted(competencies),
-        "waived_questions": sorted(waived),
+        "waived_questions": sorted(waived | capture_failed | skipped),
+        "capture_failed_questions": sorted(capture_failed),
+        "skipped_questions": sorted(skipped),
     }
+
+
+def next_unanswered_planned_question(
+    plan, excluded_ids, turns, *, skip_turn_id=None, skip_lineage_id=None
+):
+    """Return the next unanswered planned question without wrapping or re-asking answered items."""
+    excluded = set(excluded_ids)
+    # Exclude any planned question already linked to a substantive answer, skipped turn, or capture failure.
+    active = [t for t in turns if not t.get("metadata", {}).get("superseded_by_continuation")]
+    answered_targets = {
+        t.get("metadata", {}).get("answer_to_turn_id")
+        for t in active
+        if t["speaker"] == "candidate"
+        and t["text"].strip()
+        and not recovery_only(t["text"], after_recovery=bool(t.get("metadata", {}).get("after_recovery")))
+        and t.get("metadata", {}).get("conversation_kind")
+        not in {"introduction", "thinking", "repeat", "clarification", "recovery", "other"}
+        and t.get("metadata", {}).get("completion_state") not in {"held", "recognizing"}
+    }
+    for turn in active:
+        if turn["speaker"] != "interviewer":
+            continue
+        meta = turn.get("metadata", {})
+        qid = meta.get("required_question_id")
+        if not qid:
+            continue
+        if (
+            meta.get("capture_failed")
+            or meta.get("candidate_skipped")
+            or meta.get("silence_no_response")
+            or meta.get("silence_partial_answer")
+            or (skip_turn_id and turn["id"] == skip_turn_id)
+            or (skip_lineage_id and meta.get("question_lineage_id") == skip_lineage_id)
+            or turn["id"] in answered_targets
+        ):
+            excluded.add(qid)
+    for question in plan.questions:
+        if question.id not in excluded and question.text.strip():
+            return dict(
+                action="ask",
+                objective_id=question.competency_ids[0] if question.competency_ids else plan.competencies[0].id,
+                required_question_id=question.id,
+                text=question.text.strip(),
+                assessment_opportunity_for=question.competency_ids[0]
+                if len(question.competency_ids) == 1
+                else None,
+            )
+    return None
 
 
 def next_requirement(plan, covered, elicited):

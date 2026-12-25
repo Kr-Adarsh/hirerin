@@ -34,7 +34,13 @@ class Settings:
     groq_model: str = field(default_factory=lambda: os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"))
     gemini_key: str = field(default_factory=lambda: os.getenv("GEMINI_API_KEY", ""), repr=False)
     gemini_model: str = field(default_factory=lambda: os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"))
+    live_interview: str = field(
+        default_factory=lambda: os.getenv("LIVE_INTERVIEW", "groq").strip().lower()
+    )
     provider_inflight: int = field(default_factory=lambda: int(os.getenv("PROVIDER_INFLIGHT", "2")))
+    groq_live_output_tokens: int = field(
+        default_factory=lambda: int(os.getenv("GROQ_LIVE_OUTPUT_TOKENS", "1024"))
+    )
     active_interviews: int = field(default_factory=lambda: int(os.getenv("ACTIVE_INTERVIEWS", "5")))
     stt_streams: int = field(default_factory=lambda: int(os.getenv("STT_STREAMS", "5")))
     tts_streams: int = field(default_factory=lambda: int(os.getenv("TTS_STREAMS", "5")))
@@ -61,6 +67,19 @@ class Settings:
     )
     lease_seconds: int = 30
     model_timeout: float = 15
+    live_recovery_timeout_seconds: float = field(
+        default_factory=lambda: float(os.getenv("LIVE_RECOVERY_TIMEOUT_SECONDS", "9"))
+    )
+    background_model_timeout: float = field(
+        default_factory=lambda: float(os.getenv("BACKGROUND_MODEL_TIMEOUT", "30"))
+    )
+    auth_cooldown_seconds: float = field(
+        default_factory=lambda: float(os.getenv("AUTH_COOLDOWN_SECONDS", "300"))
+    )
+    live_retry_base_seconds: float = 0.25
+    live_retry_max_seconds: float = 1.5
+    background_retry_base_seconds: float = 0.75
+    background_retry_max_seconds: float = 6.0
     max_answer_chars: int = 16000
     smart_turn_enabled: bool = field(
         default_factory=lambda: os.getenv("SMART_TURN_ENABLED", "true").lower() == "true"
@@ -121,8 +140,18 @@ class Settings:
             raise RuntimeError("Development login is restricted to the local development origin.")
         if self.public_origin.startswith("https://") and not self.cookie_secure:
             raise RuntimeError("HTTPS requires secure cookies.")
+        if self.live_interview not in ("groq", "gemini"):
+            raise RuntimeError("LIVE_INTERVIEW must be 'groq' or 'gemini'.")
         if min(self.provider_inflight, self.active_interviews, self.stt_streams, self.tts_streams) < 1:
             raise RuntimeError("Capacity limits must be positive.")
+        if not 384 <= self.groq_live_output_tokens <= 2048:
+            raise RuntimeError("GROQ_LIVE_OUTPUT_TOKENS must be between 384 and 2048.")
+        if not 2 <= self.live_recovery_timeout_seconds <= 30:
+            raise RuntimeError("LIVE_RECOVERY_TIMEOUT_SECONDS must be between 2 and 30.")
+        if not 5 <= self.background_model_timeout <= 90:
+            raise RuntimeError("BACKGROUND_MODEL_TIMEOUT must be between 5 and 90.")
+        if not 10 <= self.auth_cooldown_seconds <= 3600:
+            raise RuntimeError("AUTH_COOLDOWN_SECONDS must be between 10 and 3600.")
         if not 5 <= self.stt_segment_seconds <= 30 or not 20 <= self.stt_buffer_seconds <= 90:
             raise RuntimeError("STT segment/buffer durations are out of range.")
         if (

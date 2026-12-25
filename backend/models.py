@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Literal, get_args, get_origin
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -6,6 +6,11 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 def identifier():
     return uuid4().hex
+
+
+def conversation_reserve_seconds(duration_seconds):
+    """Planning headroom for transitions and thinking, never a per-answer timer."""
+    return min(120, duration_seconds // 5)
 
 
 class Model(BaseModel):
@@ -30,7 +35,12 @@ class Question(Model):
     id: str = Field(default_factory=identifier, min_length=1, max_length=64)
     text: str = Field(min_length=1, max_length=1000)
     verbatim: bool = False
-    expected_seconds: int = Field(default=90, ge=10, le=1800)
+    expected_seconds: int = Field(
+        default=90,
+        ge=10,
+        le=1800,
+        description="Estimate the time to ask and answer this question from its scope and difficulty; do not divide the interview cap between questions. Exclude adaptive follow-ups and shared conversational reserve.",
+    )
     competency_ids: list[str] = Field(default_factory=list, max_length=12)
 
 
@@ -74,11 +84,23 @@ class Plan(Model):
 
     def publish_warnings(self):
         required = sum(q.expected_seconds for q in self.questions)
-        return (
-            ["Required questions exceed the time budget. Shorten the plan or increase its duration."]
-            if required > self.duration_seconds
-            else []
-        )
+        if required > self.duration_seconds:
+            return ["Required questions exceed the time budget. Shorten the plan or increase its duration."]
+        if (
+            self.questions
+            and required + conversation_reserve_seconds(self.duration_seconds) > self.duration_seconds
+        ):
+            return [
+                "Required questions leave too little time for thinking and transitions. Shorten the required plan or increase the time cap."
+            ]
+        return []
+
+
+class CompletionReview(Model):
+    competency_id: str
+    disposition: Literal["sufficient", "exhausted", "declined", "open"]
+    answer_ids: list[str] = Field(default_factory=list, max_length=4)
+    reason: str = Field(min_length=12, max_length=240)
 
 
 class LiveAction(Model):
@@ -88,6 +110,89 @@ class LiveAction(Model):
     covered_question_ids: list[str] = Field(default_factory=list)
     input_relation: Literal["answer", "continuation", "repeat", "recovery", "other"] = "answer"
     wait_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    completion_review: list[CompletionReview] = Field(default_factory=list, max_length=12)
+    continuation_question: str = Field(default="", max_length=500)
+    assessment_anchor: Literal["expectation", "meets", "exceeds"] | None = None
+    answer_decision: Literal["clarify", "probe", "advance"] | None = None
+    unresolved_aspect: str = Field(default="", max_length=180)
+    decision_reason: str = Field(default="", max_length=240)
+
+
+def _literal_values(annotation):
+    """Extract literal string values from Literal[...] or Literal[...] | None annotations."""
+    origin = get_origin(annotation)
+    if origin is Literal:
+        return list(get_args(annotation))
+    values = []
+    for arg in get_args(annotation):
+        if get_origin(arg) is Literal:
+            values.extend(get_args(arg))
+    return values
+
+
+def _nullable_enum(values):
+    if values:
+        return {"anyOf": [{"type": "string", "enum": list(dict.fromkeys(values))}, {"type": "null"}]}
+    return {"anyOf": [{"type": "string"}, {"type": "null"}]}
+
+
+def build_live_turn_schema(plan, state):
+    """Derive a minimal per-turn JSON schema from LiveAction, plan, and active state.
+
+    Excludes backend-owned fields (covered_question_ids, completion_review) and
+    irrelevant optional fields so providers cannot emit out-of-phase or unknown keys.
+    Keeps spoken_text last so providers that preserve declaration order stream speech cleanly.
+    """
+    all_actions = _literal_values(LiveAction.model_fields["action"].annotation)
+    permitted = [a for a in state.get("permitted_actions", all_actions) if a in all_actions] or all_actions
+    competency_ids = [c.id for c in plan.competencies]
+    question_ids = [q.id for q in plan.questions]
+    relations = _literal_values(LiveAction.model_fields["input_relation"].annotation)
+    anchors = _literal_values(LiveAction.model_fields["assessment_anchor"].annotation)
+    decisions = _literal_values(LiveAction.model_fields["answer_decision"].annotation)
+
+    properties = {
+        "action": {"type": "string", "enum": permitted},
+        "objective_id": _nullable_enum(competency_ids),
+        "required_question_id": _nullable_enum(question_ids) if question_ids else {"type": "null"},
+        "input_relation": {"type": "string", "enum": relations},
+    }
+    if "wait" in permitted:
+        properties["wait_seconds"] = {
+            "anyOf": [{"type": "number", "exclusiveMinimum": 0}, {"type": "null"}],
+            "description": "Positive seconds ONLY when action='wait'; otherwise null.",
+        }
+    if {"ask", "probe", "move_on"} & set(permitted):
+        properties["assessment_anchor"] = _nullable_enum(anchors)
+    if "finish" in permitted and state.get("finish_review_required"):
+        properties["continuation_question"] = {
+            "type": "string",
+            "description": "Optional untested spoken question if early finish is declined; otherwise empty string.",
+        }
+    if state.get("answer_context"):
+        properties["answer_decision"] = _nullable_enum(decisions)
+        properties["unresolved_aspect"] = {
+            "type": "string",
+            "description": "Concrete unresolved rubric aspect ONLY when answer_decision='probe'; otherwise empty string.",
+        }
+        properties["decision_reason"] = {
+            "type": "string",
+            "description": "Concise internal reason (<=240 chars) for the decision on the saved answer.",
+        }
+    properties["spoken_text"] = {
+        "type": "string",
+        "description": (
+            "ONLY the words spoken aloud to the candidate. Empty string ONLY when action='listen'. "
+            "For ask, probe, or move_on, speak a continuing question (no farewell or closing); "
+            "farewell/closing language is ONLY allowed when action='finish'."
+        ),
+    }
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": properties,
+        "required": list(properties),
+    }
 
 
 class DraftPlan(Plan):
@@ -191,6 +296,23 @@ class ConditionEvidence(Model):
     )
 
 
+class CompletionTargetCheck(Model):
+    competency_id: str
+    anchor: Literal["expectation", "meets", "exceeds"]
+    disposition: Literal["supported", "ceiling", "declined", "unavailable"]
+    conditions: list[ConditionEvidence] = Field(min_length=1, max_length=12)
+    question_ids: list[str] = Field(default_factory=list, max_length=6)
+
+
+class CompletionAudit(Model):
+    decision: Literal["continue", "finish"]
+    competency_id: str | None = None
+    anchor: Literal["expectation", "meets", "exceeds"] | None = None
+    question: str = Field(default="", max_length=500)
+    reason: str = Field(min_length=12, max_length=600)
+    checks: list[CompletionTargetCheck] = Field(default_factory=list, max_length=36)
+
+
 class AuditCheck(Model):
     target: Literal["criterion", "qualification"]
     identity: str
@@ -238,6 +360,73 @@ class NumericAssessment(Model):
 class NumericEvaluation(Evaluation):
     rubric_version: Literal[2] = 2
     assessments: list[NumericAssessment]
+
+
+class SpanEvidence(Model):
+    span_ids: list[str] = Field(min_length=1, max_length=12)
+    supports: str = Field(min_length=1, max_length=1500)
+    kind: Literal["supporting", "conflicting"] = "supporting"
+
+
+class SpanQualification(Model):
+    requirement: str
+    status: Literal["self_reported", "missing", "uncertain"]
+    span_ids: list[str] = Field(default_factory=list, max_length=6)
+
+
+class SpanAssessment(Model):
+    competency_id: str
+    status: Literal["assessed", "insufficient_evidence"]
+    rating: int | None = Field(default=None, ge=0, le=4, strict=True)
+    summary: str = Field(min_length=1, max_length=2000)
+    evidence: list[SpanEvidence] = Field(default_factory=list, max_length=12)
+    next_question: str = Field(default="", max_length=1000)
+
+    @model_validator(mode="after")
+    def consistent_status(self):
+        if (self.status == "assessed") != (self.rating is not None):
+            raise ValueError("Only assessed criteria have a numeric rating.")
+        return self
+
+
+class SpanEvaluation(Model):
+    rubric_version: Literal[2] = 2
+    summary: str = Field(min_length=1, max_length=3000)
+    strengths: list[str] = Field(default_factory=list, max_length=10)
+    gaps: list[str] = Field(default_factory=list, max_length=10)
+    assessments: list[SpanAssessment]
+    qualifications: list[SpanQualification] = Field(default_factory=list)
+    needs_review: list[str] = Field(default_factory=list)
+
+
+class SpanConditionEvidence(Model):
+    condition: str = Field(
+        min_length=1,
+        max_length=2000,
+        description="A mandatory condition of the published description; preserve the meaning and scope.",
+    )
+    basis: Literal["direct", "equivalent", "inferred", "missing", "contradicted", "interviewer_only"]
+    span_ids: list[str] = Field(default_factory=list, max_length=12)
+    supports: str = Field(default="", max_length=1500)
+    gap_independent: bool = Field(
+        default=False,
+        description="True only after verifying the cited spans do not depend on missing speech, cut boundaries, or an unfinished correction.",
+    )
+
+
+class SpanAuditCheck(Model):
+    target: Literal["criterion", "qualification"]
+    identity: str
+    description: str
+    conditions: list[SpanConditionEvidence] = Field(min_length=1, max_length=20)
+    reviewed_turn_ids: list[str] = Field(default_factory=list, max_length=200)
+    lower_levels_considered: list[int] = Field(default_factory=list, max_length=5)
+    missing_conditions: list[str] = Field(default_factory=list, max_length=20)
+
+
+class SpanAudit(Model):
+    unsupported: list[str | AuditRejection] = Field(default_factory=list)
+    checks: list[SpanAuditCheck] = Field(default_factory=list, max_length=32)
 
 
 class ScoreSummary(Model):

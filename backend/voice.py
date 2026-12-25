@@ -32,7 +32,7 @@ def vad_model():
 
 
 class VAD:
-    # Adapted from Gyaanu's StreamingVAD: only the model is shared across calls.
+    # Only the ONNX model session is shared across calls; state is per instance.
     def __init__(self):
         self.state = np.zeros((2, 1, 128), dtype=np.float32)
         self.context = np.zeros((1, 64), dtype=np.float32)

@@ -44,13 +44,26 @@ def install_model(client, monkeypatch, actions):
 
     async def stream(messages, provider="groq", metric=None):
         states.append(json.loads(messages[-1]["content"]))
-        value = actions[min(len(states) - 1, len(actions) - 1)]
-        yield json.dumps(value) + "\n"
-        yield (
+        value = dict(actions[min(len(states) - 1, len(actions) - 1)])
+        if value["action"] not in {"wait", "listen", "repeat"}:
+            if value["action"] == "clarify":
+                value.setdefault("input_relation", "other")
+            value.setdefault(
+                "answer_decision",
+                "probe"
+                if value["action"] == "probe"
+                else "clarify"
+                if value["action"] == "clarify"
+                else "advance",
+            )
+            value.setdefault("unresolved_aspect", "uncertain external outcome")
+            value.setdefault("decision_reason", "Explore an untested recovery scenario.")
+        value["spoken_text"] = (
             "Of course, take your time."
             if value["action"] == "wait"
             else "How would you recover an uncertain external result?"
         )
+        yield json.dumps(value)
 
     monkeypatch.setattr(client.app.state.models, "stream", stream)
     return states
@@ -93,7 +106,12 @@ def test_explicit_thinking_duration_reconnect_and_continuation_keep_original_que
         client,
         monkeypatch,
         [
-            {"action": "wait", "input_relation": "other", "wait_seconds": 30, "covered_question_ids": ["required-idempotency"]},
+            {
+                "action": "wait",
+                "input_relation": "other",
+                "wait_seconds": 30,
+                "covered_question_ids": ["required-idempotency"],
+            },
             {"action": "probe", "objective_id": "reliable-writes"},
         ],
     )

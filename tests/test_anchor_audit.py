@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from backend.evaluation import audit_errors, rating_checks
+from backend.evaluation import audit_errors, rating_checks, rubric_conditions
 from backend.models import (
     Assessment,
     AuditCheck,
@@ -23,7 +23,7 @@ UNRELIABLE_QUOTE = "We also use an outbox and reconciliation job."
 INTERVIEWER_QUOTE = "How would you prevent a retry from charging the customer twice?"
 ANCHOR_ATTRS = {0: "below", 1: "limited", 2: "partial", 3: "meets", 4: "exceeds"}
 MEETS_COND_1 = "Uses a durable unique key or atomic write"
-MEETS_COND_2 = "and provider idempotency to make retries safe."
+MEETS_COND_2 = "provider idempotency to make retries safe"
 
 
 def make_turns() -> list[dict]:
@@ -164,6 +164,7 @@ def test_rating_checks_selects_published_anchor_description(rating: int, attr: s
         {
             "criterion_id": "reliable-writes",
             "selected_description": getattr(plan.competencies[0], attr),
+            "mandatory_conditions": rubric_conditions(getattr(plan.competencies[0], attr)),
             "candidate_evidence": [e.model_dump() for e in report.assessments[0].evidence],
             "status": "assessed",
             "published_levels": {
@@ -192,7 +193,7 @@ def test_audit_accepts_direct_and_equivalent_condition_support(basis_pair: tuple
     assert audit_errors(audit, plan, report, make_turns()) == []
 
 
-def test_condition_summaries_need_not_concatenate_to_literal_anchor_text():
+def test_paraphrased_conditions_cannot_hide_omitted_source_obligations():
     frozen, report = make_v2_plan(), make_v2_report(rating=3)
     check = make_criterion_check(frozen, rating=3)
     check.conditions[0].condition = "Durable operation uniqueness"
@@ -200,7 +201,10 @@ def test_condition_summaries_need_not_concatenate_to_literal_anchor_text():
     # The complete published target remains exact; punctuation in an auditor's
     # condition summary must not erase otherwise validated evidence.
     assert check.description == frozen.competencies[0].meets
-    assert audit_errors(EvidenceAudit(checks=[check]), frozen, report, make_turns()) == []
+    assert any(
+        "mandatory_conditions" in e
+        for e in audit_errors(EvidenceAudit(checks=[check]), frozen, report, make_turns())
+    )
 
 
 @pytest.mark.parametrize("bad_basis", ["inferred", "missing", "contradicted", "interviewer_only"])

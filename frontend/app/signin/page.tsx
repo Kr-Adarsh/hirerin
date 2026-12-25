@@ -68,7 +68,7 @@ export default function SignIn() {
             )}
             {health && !health.google_configured && (
               <p className="notice">
-                Google sign-in is being configured. You can explore the public
+                Google sign-in is currently unavailable. You can explore the public
                 sample assessment now.
               </p>
             )}
@@ -93,7 +93,7 @@ export default function SignIn() {
           </p>
         </section>
         <aside className={`panel ${styles.authAside}`} aria-label="Why hireRin">
-          <h2>Every judgement links back to the candidate’s own words.</h2>
+          <h2>Assessments grounded in the candidate’s own words.</h2>
           <blockquote>
             “Right, that check alone isn’t enough.{" "}
             <span className="hl">

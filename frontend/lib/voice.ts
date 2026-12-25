@@ -43,6 +43,7 @@ export class VoiceClient {
   phraseEnds = new Map<string, number>();
   playbackChunks: { phraseId: string; start: number; end: number }[] = [];
   lastProgress = new Map<string, number>();
+  lastPlaybackReport = 0;
   completePhrases = new Set<string>();
   timers = new Set<ReturnType<typeof setTimeout>>();
   retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -225,26 +226,20 @@ export class VoiceClient {
       this.socket.close();
       return;
     }
+    // Keep partial exposure ahead of a server-confirmed interruption, including
+    // quiet speech. Microphone energy must never cancel queued playback.
+    if (this.speaking && !this.blocked) {
+      const now = performance.now();
+      if (now - this.lastPlaybackReport >= 160) {
+        this.reportPlayback();
+        this.lastPlaybackReport = now;
+      }
+    }
     if (!this.muted && rms > 0.018) {
       this.quiet = 0;
       this.voiced += samples.length / 16000;
       if (this.voiced >= 0.128) {
-        if (this.speaking && !this.blocked) {
-          const start = performance.now();
-          this.reportPlayback();
-          this.blocked = true;
-          this.flush();
-          const deviceLatency =
-            ((this.context?.baseLatency || 0) +
-              (this.context?.outputLatency || 0)) *
-            1000;
-          this.metric(
-            "interruption_to_silence_ms",
-            this.voiced * 1000 + performance.now() - start + deviceLatency,
-          );
-          this.send({ type: "interrupt" });
-          this.onEvent({ type: "state", state: "listening" });
-        } else if (
+        if (
           !this.speaking &&
           (this.inputState === "waiting" || this.inputState === "collecting")
         ) {

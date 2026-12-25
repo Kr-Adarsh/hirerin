@@ -190,8 +190,11 @@ async def test_verified_partial_answer_remains_assessable_without_trusting_missi
 
     class Models:
         async def structured(self, messages, schema, **kwargs):
-            if schema is EvidenceAudit:
-                audit = accepted_audit(messages)
+            from backend.models import SpanAudit
+            from tests.evaluation_fixtures import accepted_span_audit, span_eval_from_report
+
+            if schema is SpanAudit:
+                audit = accepted_span_audit(messages)
                 audit.checks[0].conditions[0].gap_independent = True
                 return audit
             payload = json.loads(messages[1]["content"])
@@ -199,7 +202,7 @@ async def test_verified_partial_answer_remains_assessable_without_trusting_missi
                 payload["transcript"][0]["evidence_spans"][0]["text"]
                 == "I would enforce a database unique key."
             )
-            return result(2)
+            return span_eval_from_report(result(2), messages)
 
     report = await evaluate(
         Models(), {"plan": plan().model_dump(), "finish_reason": "candidate_end"}, [candidate]
@@ -386,12 +389,13 @@ def test_genuine_empty_gap_prompts_once_and_does_not_loop(client, monkeypatch):
                     {"type": "delivered", "generation": event["generation"], "turn_id": event["turn_id"]}
                 )
                 break
-        assert any(e["type"] == "phrase" and "could not be captured" in e["text"] for e in first)
+        assert not any(e["type"] == "phrase" and "could not be captured" in e["text"] for e in first)
         assert any(e["type"] == "error" and e["code"] == "stt_failed" for e in first)
-        listening(client, attempt["id"])
-        harness.feed(session, 4, True)
-        harness.feed(session, 25)
-        client.portal.call(asyncio.sleep, 0.05)
+        while True:
+            ev = ws.receive_json()
+            if ev["type"] == "completed":
+                assert ev["finish_reason"] == "capture_unavailable_exhausted"
+                break
         assert not query(
             client,
             "SELECT id FROM turns WHERE attempt_id=%s AND speaker='candidate'",
@@ -402,7 +406,7 @@ def test_genuine_empty_gap_prompts_once_and_does_not_loop(client, monkeypatch):
             "SELECT id FROM turns WHERE attempt_id=%s AND speaker='interviewer' AND metadata->>'recovery_prompt'='true'",
             (attempt["id"],),
         )
-        assert len(prompts) == 1
+        assert len(prompts) == 0
 
 
 async def test_rotation_preserves_inflight_endpoint_decision_and_speech_cancels_stale():
@@ -423,7 +427,13 @@ async def test_rotation_preserves_inflight_endpoint_decision_and_speech_cancels_
 
     class RotatingCapture:
         def __init__(self):
-            self.voice_record = {"capture_id": "c1", "state": "open", "start_sample": 0, "end_sample": 0, "events": []}
+            self.voice_record = {
+                "capture_id": "c1",
+                "state": "open",
+                "start_sample": 0,
+                "end_sample": 0,
+                "events": [],
+            }
 
         def feed(self, frame):
             pass
@@ -445,7 +455,9 @@ async def test_rotation_preserves_inflight_endpoint_decision_and_speech_cancels_
     async def on_result(text, metadata):
         answers.append((text, metadata))
 
-    speech = SpeechInput(Settings(smart_turn_enabled=True), noop, on_result, noop, noop, vad=VAD(), endpoint=SlowEndpoint())
+    speech = SpeechInput(
+        Settings(smart_turn_enabled=True), noop, on_result, noop, noop, vad=VAD(), endpoint=SlowEndpoint()
+    )
     speech.capture = RotatingCapture()
     speech.in_speech = False
     speech.version = 1
@@ -629,27 +641,46 @@ async def test_qualification_ids_reconciled_evidence_retained_narrative_and_clea
     )
     assert first_report.assessments[0].evidence[0].quote == "I would enforce a database unique key."
     # Check deterministic qual_1 resolution in scoped_audit and evidence reconciliation.
-    candidate_exact = turn("ans", "I would enforce a database unique key. I reconcile timeouts with a job.")
+    candidate_exact = turn(
+        "ans",
+        "I would enforce a database unique key. I pass the same idempotency key to the provider. I reconcile timeouts with a job.",
+    )
     audit = EvidenceAudit(
         checks=[
             AuditCheck(
                 target="criterion",
+                reviewed_turn_ids=["ans"],
                 identity=frozen.competencies[0].id,
                 description=frozen.competencies[0].meets,
-                reviewed_turn_ids=["ans"],
                 conditions=[
                     ConditionEvidence(
-                        condition="reconciles external timeouts",
+                        condition="Uses a durable unique key or atomic write",
                         basis="direct",
                         evidence=[
+                            Evidence(
+                                turn_id="ans",
+                                quote="I would enforce a database unique key.",
+                                supports="Explains durable uniqueness.",
+                            )
+                        ],
+                    ),
+                    ConditionEvidence(
+                        condition="provider idempotency to make retries safe",
+                        basis="direct",
+                        evidence=[
+                            Evidence(
+                                turn_id="ans",
+                                quote="I pass the same idempotency key to the provider.",
+                                supports="Explains provider idempotency.",
+                            ),
                             Evidence(
                                 turn_id="ans",
                                 quote="I reconcile timeouts with a job.",
                                 supports="Shows timeout reconciliation.",
                                 kind="supporting",
-                            )
+                            ),
                         ],
-                    )
+                    ),
                 ],
             ),
             AuditCheck(
@@ -681,21 +712,28 @@ async def test_qualification_ids_reconciled_evidence_retained_narrative_and_clea
     )
     assert retained.summary == "Strong idempotency design with clear reconciliation."
     assert retained.strengths == ["Database unique constraint prevents duplicates."]
-    assert any("Unresolved qualification Two years working with PostgreSQL" in r for r in retained.needs_review)
+    assert any(
+        "Unresolved qualification Two years working with PostgreSQL" in r for r in retained.needs_review
+    )
 
     # Verify repaired Pass-1 errors stay out of needs_review and clean disruptions don't escalate.
     calls = {"n": 0}
 
     class Models:
         async def structured(self, messages, schema, **kwargs):
-            if schema is EvidenceAudit:
-                return accepted_audit(messages)
+            from backend.models import SpanAudit
+            from tests.evaluation_fixtures import accepted_span_audit, span_eval_from_report
+
+            if schema is SpanAudit:
+                return accepted_span_audit(messages)
             calls["n"] += 1
             if calls["n"] == 1:
                 bad = result(3)
                 bad.assessments[0].evidence[0].quote = "invented quote"
-                return bad
-            return result(3)
+                return span_eval_from_report(bad, messages)
+            good = result(3)
+            good.assessments[0].evidence[0].turn_id = "ans"
+            return span_eval_from_report(good, messages)
 
     clean = await evaluate(
         Models(),

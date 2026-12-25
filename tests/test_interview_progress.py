@@ -13,8 +13,17 @@ def test_session_passes_configured_probe_budget_through_graph_and_resets_after_a
         state = json.loads(messages[1]["content"])["state"]
         states.append(state)
         action = "probe" if "probe" in state["permitted_actions"] else "move_on"
-        yield json.dumps({"action": action, "objective_id": "reliable-writes"})
-        yield f"What would you consider in situation {len(states)}?"
+        yield json.dumps(
+            {
+                "action": action,
+                "answer_decision": "probe" if action == "probe" else "advance",
+                "unresolved_aspect": "The next concrete scenario",
+                "decision_reason": "Explore the next fixture scenario.",
+                "objective_id": "reliable-writes",
+                "assessment_anchor": "exceeds" if len(states) >= 4 else "expectation",
+                "spoken_text": f"What would you consider in situation {len(states)}?",
+            }
+        )
 
     monkeypatch.setattr(client.app.state.models, "stream", stream)
     _, share = published(client)

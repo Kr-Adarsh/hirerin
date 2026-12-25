@@ -1,31 +1,63 @@
-# Hirerin
+<div align="center">
 
-An AI voice interviewer for first-round technical screens. Set the bar, share a link, then review what the candidate actually demonstrated.
+# HireRin
 
-> **Candidate:** “I'd check whether the order exists before charging.”
-> **Rin:** “Suppose two requests both finish that check before either writes. What happens?”
-> **Candidate:** “Right, that check alone isn't enough. I'd enforce a unique order key in the database.”
+**A voice-first AI technical interviewer that listens, adapts, and shows its work.**
 
-That correction should count. It should also leave a question open: what happens if the payment provider charged the card but the server lost the result?
+Set your rubric, share one link, and review every rating next to the candidate's exact words.
 
-Hirerin keeps both statements, separates demonstrated knowledge from missing evidence, and lets the reviewer jump from a claim to its exact transcript quote. This example is synthetic; hiring decisions stay with a person.
+[Live app](https://hirerin.duckdns.org/) · [Sample report](https://hirerin.duckdns.org/sample) · [Architecture](docs/architecture.md) · [Deploy on Azure](deploy/README.md)
 
-## Overview
+</div>
 
-![hireRin architecture: candidate audio, voice orchestration, transcript storage and evaluation](assets/overview.png)
+---
 
-## Explore without API keys
+![hireRin landing page with interactive sample exchange](assets/hero.png)
 
-```bash
-npm ci --prefix frontend
-npm run dev --prefix frontend
-```
+## Why hireRin
 
-Open [the synthetic report](http://localhost:3000/sample) or [the architecture walkthrough](http://localhost:3000/architecture). Both are public pages and work without starting an interview. The sample decision stays in your browser.
+Most automated screens turn a conversation into a checklist or a score you can't inspect. **hireRin** tries to feel like a real first-round call, while keeping every rating tied to what was actually said.
 
-## Run the full application
+- **It listens like an interviewer.** Pauses, thinking out loud, self-corrections, and interruptions are handled without talking over the candidate.
+- **Every quote is verbatim.** Instead of retyping messy speech-to-text output, evaluation picks numbered spans directly from the transcript and copies them word for word.
+- **Unasked doesn't mean wrong.** Coverage and score stay separate, so anything that wasn't tested stays unassessed with a clear range instead of pulling the score down.
+- **A person makes the call.** Publishing freezes the rubric so everyone gets judged on the same bar, and recruiter decisions live separately from the report.
 
-Use Python 3.12+, Node 24 and PostgreSQL 18. The optional local database below is isolated from a system PostgreSQL installation.
+## Inside the product
+
+| Candidate onboarding | Evidence-linked transcript |
+| :---: | :---: |
+| ![Candidate onboarding and privacy consent](assets/candidate-onboarding.png) | ![Interactive waveform and quote-linked exchange](assets/sample-exchange.png) |
+| *No account required. Clear disclosure before mic access, 30-day retention, and zero stored audio.* | *Corrections are credited while earlier reasoning and untested areas stay visible.* |
+
+### The assessment report
+
+![Sample assessment report showing partial coverage, critical flags, and separate human decision](assets/sample-report.png)
+
+## How it works
+
+![alt text](assets/overview.png)
+
+| Area | How it works |
+| --- | --- |
+| **Turn detection** | Local Silero VAD + SmartTurn v3.2 (`COMPLETE` fastpath, `1.8s` `WAIT`, silent `listen` when a thought is unfinished) |
+| **Live streaming & barge-in** | Provider-enforced dynamic JSON schema streamed with `spoken_text` last, response-scoped TTS, and generation-tagged interruption clearing |
+| **Resilience** | Configurable `LIVE_INTERVIEW` routing (Groq default, Gemini fallback), jittered backoff honoring `Retry-After`, background completion review with staleness fencing, and silent capture-gap progression |
+| **Scoring & evidence** | Numbered clause `span_ids` hydrated verbatim in Python, condition-level Gemini audit, and exact `Fraction` weighted `0–4` scoring |
+| **Privacy & ownership** | Single-owner 30s leases, HTTP-only resume cookies, no raw audio saved, and automatic 30-day expiry or earlier recruiter deletion |
+
+> Currently supports **English** interviews up to **30 minutes**, running as a single API process with private parallel sessions. See [docs/architecture.md](docs/architecture.md) for the full design walkthrough and scaling notes.
+
+## Stack
+
+`Python 3.12` · `FastAPI` · `LangGraph` · `PostgreSQL 18` · `Next.js 16` · `Silero VAD` · `SmartTurn v3.2` · `Gnani` · `Groq` · `Gemini` · `Docker & Caddy`
+
+---
+
+<details>
+<summary><strong>Run locally & verify</strong></summary>
+
+Requires **Python 3.12+**, **Node 24**, and **PostgreSQL 18** (or the isolated local database in `tests/`).
 
 ```bash
 python3 -m venv .venv
@@ -35,40 +67,30 @@ npm ci --prefix tests
 cp .env.example .env
 ```
 
-In the ignored `.env`, set:
-
+In `.env` (gitignored), configure:
 - `DATABASE_URL=postgresql://hirerin:local-test-only@127.0.0.1:55432/hirerin`
-- `PUBLIC_ORIGIN=http://localhost:3000` and `COOKIE_SECURE=false` for local HTTP only.
-- A generated `JWT_SECRET` of at least 32 characters, plus your Gnani, Groq and Gemini credentials. The [configuration template](.env.example) lists the provider settings and limits. Never commit credentials.
+- `PUBLIC_ORIGIN=http://localhost:3000` and `COOKIE_SECURE=false` *(local HTTP only)*
+- A 32+ char `JWT_SECRET` (`python3 -c 'import secrets; print(secrets.token_urlsafe(48))'`)
+- Your Gnani, Groq, and Gemini keys (see [.env.example](.env.example))
 
-Generate a secret locally with `python3 -c 'import secrets; print(secrets.token_urlsafe(48))'`. Then start these in three terminals, database first:
+Start the database, API, and frontend in three terminals:
 
 ```bash
+# 1. PostgreSQL (port 55432)
 node tests/postgres.mjs
-```
 
-```bash
+# 2. Backend API (port 8100)
 LOCAL_DEVELOPMENT_LOGIN=true .venv/bin/uvicorn backend.app:app --host 127.0.0.1 --port 8100
+
+# 3. Frontend (port 3000)
+cd frontend
+DEV_ALLOWED_ORIGINS="$(grep -E '^DEV_ALLOWED_ORIGINS=' ../.env | cut -d= -f2-)" \
+  ./node_modules/.bin/next dev --hostname 127.0.0.1
 ```
 
-```bash
-npm run dev --prefix frontend
-```
+Open [localhost:3000](http://localhost:3000). Google sign-in uses callback `http://localhost:3000/api/auth/callback`; production Compose disables development sign-in and requires HTTPS cookies.
 
-Open [localhost:3000](http://localhost:3000). Development sign-in works only on the permitted localhost origins. Google sign-in instead needs an OAuth web client with the callback `http://localhost:3000/api/auth/callback`. Production Compose disables development sign-in and requires HTTPS cookies.
-
-Migrations and LangGraph tables are applied under a lock on API startup. Restarting preserves published plans, committed answers, original deadlines and queued evaluations. Stop with Ctrl+C; the local PostgreSQL data is persistent.
-
-## Try one interview
-
-1. Create a blank draft or choose the explicit backend example. Review criteria, five rating descriptions, weights and required questions. Optional Auto Configure accepts instructions and a text-based PDF, DOCX or TXT; a proposal fills a genuinely blank editable draft with an undo option. Existing drafts use selective review, and both generation and refinement preserve newer manual edits.
-2. Save, review, then publish that exact revision. The published interview is read-only; Duplicate creates a fresh draft with settings only. Existing attempts and reports keep their frozen rubric.
-3. Open the link in a separate browser context. Consent and check the microphone and speakers. Rin gives a short unscored welcome, then waits for spoken readiness or **Begin questions**; a brief optional introduction comes before technical questions. The original clock keeps running. Speak, pause, correct yourself and interrupt. Refresh reconnects the private attempt without repeating onboarding or resetting its clock; browsers that require an audio gesture show one Resume action. Unsaved speech may need continuing.
-4. Finish and open the recruiter's report. Inspect coverage, follow a quote, and record a separate human decision. Incomplete assessment has no final score; historical rubrics retain their original labels.
-
-## Verify the implementation
-
-Default tests are offline. They reset only the dedicated `hirerin_test` database; never point `TEST_DATABASE_URL` at application or production data.
+**Offline checks** *(uses a dedicated `hirerin_test` DB)*:
 
 ```bash
 .venv/bin/python -m pytest -q
@@ -76,17 +98,12 @@ Default tests are offline. They reset only the dedicated `hirerin_test` database
 npm run typecheck --prefix frontend
 node tests/voice_playback.cjs
 npm run build --prefix frontend
-.venv/bin/python -m tests.browser_smoke
 ```
 
-The browser smoke requires the local app and Chrome, uses synthetic setup data, and starts no paid interview. Live provider checks require explicit `HIRERIN_LIVE=1`; the reusable voice campaign has a durable launch ledger. Failed starts count. Do not reset the ledger or raise provider limits to obtain a passing result. Audio experiments and private reports are excluded from Git.
+Live provider checks require explicit `HIRERIN_LIVE=1`.
 
-## Why these boundaries matter
+</details>
 
-The [engineering walkthrough](docs/architecture.md) follows a turn through acoustic and semantic completion, streaming speech, interruption, recovery and audited scoring. The [public architecture page](http://localhost:3000/architecture) keeps the visual overview short, including the proposed path to 10,000 concurrent interviews.
+---
 
-FastAPI owns audio and cancellation; LangGraph runs at turn boundaries. PostgreSQL owns committed evidence. Only the live interviewer speaks. The optional analyst remains off and experimental. Provider quotas, STT/TTS capacity and attempt ownership are separate limits, not interchangeable counts.
-
-English is currently supported. The application runs one API process; synthetic isolation checks are not a production-capacity claim. Generated assessments can still overinterpret incomplete answers, so inspect their cited evidence. Human listening, external Google sign-in, HTTPS/WebSockets and provider retention policies remain release checks. Raw candidate audio is not retained; attempt records expire after 30 days or earlier recruiter deletion.
-
-[Azure deployment instructions](deploy/README.md) cover Docker Compose, Caddy, the exact environment variables and remaining production checks. A public deployment and demo recording are separate release steps; no live URL or production benchmark is claimed here.
+[Architecture walkthrough](docs/architecture.md) · [Azure deployment guide](deploy/README.md) · [Live app](https://hirerin.duckdns.org/) · [MIT License](LICENSE)

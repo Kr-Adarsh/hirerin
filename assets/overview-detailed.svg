@@ -1,0 +1,253 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1540 880" width="1540" height="880" role="img" aria-labelledby="title desc" font-family="'Instrument Sans', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+  <title id="title">hireRin — System Architecture</title>
+  <desc id="desc">Single API process architecture showing Candidate browser, Recruiter workspace, Caddy edge, FastAPI Voice Session, LangGraph Controller, Background Completion Review, Provider Router and Quota Guard, Gnani Speech, Groq, Google Gemini, PostgreSQL 18, and the asynchronous span-ID evaluation and audit pipeline.</desc>
+
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1.2 1.2L8.8 5L1.2 8.8" fill="none" stroke="#2D433C" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="arr-g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1.2 1.2L8.8 5L1.2 8.8" fill="none" stroke="#0B6A50" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="arr-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M1.2 1.2L8.8 5L1.2 8.8" fill="none" stroke="#8C6200" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <filter id="sh" x="-8%" y="-8%" width="116%" height="120%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0D1F19" flood-opacity="0.05"/>
+    </filter>
+  </defs>
+
+  <!-- Canvas background (clean on GitHub light and dark themes) -->
+  <rect x="0" y="0" width="1540" height="880" rx="18" fill="#F7F6F2"/>
+
+  <!-- Header -->
+  <text x="44" y="48" font-size="22" font-weight="700" fill="#13201C">hireRin — System Architecture</text>
+  <text x="44" y="70" font-size="12.5" fill="#51645E">Single API process · isolated live sessions · durable PostgreSQL state · verbatim span-ID evaluation</text>
+
+  <!-- Legend -->
+  <g transform="translate(1078, 36)">
+    <rect x="0" y="0" width="12" height="12" rx="3" fill="#E6F2EE" stroke="#0B6A50" stroke-width="1.2"/>
+    <text x="19" y="10.5" font-size="11.5" fill="#41544E">Core runtime</text>
+    <rect x="112" y="0" width="12" height="12" rx="3" fill="#FDF3D7" stroke="#B7830A" stroke-width="1.2"/>
+    <text x="131" y="10.5" font-size="11.5" fill="#41544E">External AI / speech</text>
+    <rect x="272" y="0" width="12" height="12" rx="3" fill="#FFFFFF" stroke="#BFCAC5" stroke-width="1.2"/>
+    <text x="291" y="10.5" font-size="11.5" fill="#41544E">Edge / browser / DB</text>
+  </g>
+
+  <!-- Zone 1: FastAPI Core Process -->
+  <rect x="322" y="98" width="768" height="476" rx="14" fill="#EEF4F1" fill-opacity="0.55" stroke="#9DB5AC" stroke-width="1.3" stroke-dasharray="6 5"/>
+  <text x="344" y="122" font-size="10.5" font-weight="700" letter-spacing="0.07em" fill="#3C594F">FASTAPI RUNTIME · SINGLE PROCESS</text>
+
+  <!-- Zone 2: Async Evaluation Pipeline -->
+  <rect x="546" y="616" width="950" height="222" rx="14" fill="#EEF4F1" fill-opacity="0.4" stroke="#9DB5AC" stroke-width="1.3" stroke-dasharray="6 5"/>
+  <text x="568" y="640" font-size="10.5" font-weight="700" letter-spacing="0.07em" fill="#3C594F">ASYNC EVALUATION &amp; AUDIT PIPELINE (OFF LIVE AUDIO PATH)</text>
+
+  <!-- Zone 3: External Providers -->
+  <rect x="1124" y="98" width="372" height="476" rx="14" fill="#FCF8EC" fill-opacity="0.7" stroke="#D5BC7C" stroke-width="1.3" stroke-dasharray="6 5"/>
+  <text x="1146" y="122" font-size="10.5" font-weight="700" letter-spacing="0.07em" fill="#7D5A09">EXTERNAL PROVIDERS</text>
+
+  <!-- === CLIENT & EDGE (left column: x=44, width=236) === -->
+  <g filter="url(#sh)">
+    <rect x="44" y="152" width="236" height="126" rx="10" fill="#FFFFFF" stroke="#B4C2BC" stroke-width="1.3"/>
+    <text x="64" y="180" font-size="14" font-weight="700" fill="#13201C">Candidate browser</text>
+    <text x="64" y="203" font-size="11.2" fill="#4B5F59">• AudioWorklet 16k in / 24k out</text>
+    <text x="64" y="222" font-size="11.2" fill="#4B5F59">• Local barge-in playback flush</text>
+    <text x="64" y="241" font-size="11.2" fill="#4B5F59">• Phrase &amp; heard-prefix acks</text>
+    <text x="64" y="260" font-size="11.2" fill="#4B5F59">• Skip question / Resume</text>
+  </g>
+
+  <g filter="url(#sh)">
+    <rect x="44" y="314" width="236" height="78" rx="10" fill="#FFFFFF" stroke="#B4C2BC" stroke-width="1.3"/>
+    <text x="64" y="340" font-size="13.5" font-weight="700" fill="#13201C">Caddy edge (HTTPS / WSS)</text>
+    <text x="64" y="361" font-size="11" fill="#4B5F59">Single origin · CSRF · HttpOnly</text>
+    <text x="64" y="378" font-size="10.8" fill="#6B7D77">No short WS timeout · client IP</text>
+  </g>
+
+  <g filter="url(#sh)">
+    <rect x="44" y="428" width="236" height="114" rx="10" fill="#FFFFFF" stroke="#B4C2BC" stroke-width="1.3"/>
+    <text x="64" y="456" font-size="14" font-weight="700" fill="#13201C">Recruiter workspace</text>
+    <text x="64" y="479" font-size="11.2" fill="#4B5F59">• Rubric builder + Auto Configure</text>
+    <text x="64" y="498" font-size="11.2" fill="#4B5F59">• Revision-fenced publish</text>
+    <text x="64" y="517" font-size="11.2" fill="#4B5F59">• Evidence report &amp; decision</text>
+  </g>
+
+  <!-- === FASTAPI CORE === -->
+  <g filter="url(#sh)">
+    <rect x="344" y="152" width="296" height="162" rx="10" fill="#E6F2EE" stroke="#0B6A50" stroke-width="1.5"/>
+    <text x="364" y="180" font-size="14.5" font-weight="700" fill="#0B3E30">Voice Session</text>
+    <text x="620" y="179" text-anchor="end" font-size="10.2" font-weight="600" fill="#0B6A50">per attempt</text>
+    <text x="364" y="204" font-size="11.2" fill="#234138">• 30s owner lease + generation tag</text>
+    <text x="364" y="223" font-size="11.2" fill="#234138">• Silero VAD + SmartTurn v3.2</text>
+    <text x="364" y="242" font-size="11.2" fill="#234138">• COMPLETE fastpath · 1.8s WAIT</text>
+    <text x="364" y="261" font-size="11.2" fill="#234138">• Transient memory ring buffer</text>
+    <text x="364" y="280" font-size="11.2" fill="#234138">• Capture STT · response TTS</text>
+    <text x="364" y="298" font-size="10.4" fill="#4B6B61">Silent skip on unrecoverable gaps</text>
+  </g>
+
+  <g filter="url(#sh)">
+    <rect x="688" y="152" width="378" height="162" rx="10" fill="#E6F2EE" stroke="#0B6A50" stroke-width="1.5"/>
+    <text x="708" y="180" font-size="14.5" font-weight="700" fill="#0B3E30">LangGraph Controller</text>
+    <text x="1046" y="179" text-anchor="end" font-size="10.2" font-weight="600" fill="#0B6A50">turn boundaries</text>
+    <text x="708" y="204" font-size="11.2" fill="#234138">• Dynamic JSON schema (spoken_text last)</text>
+    <text x="708" y="223" font-size="11.2" fill="#234138">• Semantic listen vs. answer progression</text>
+    <text x="708" y="242" font-size="11.2" fill="#234138">• Staged action metadata until first phrase</text>
+    <text x="708" y="261" font-size="11.2" fill="#234138">• Pre-audio move_on / finish closing gate</text>
+    <text x="708" y="280" font-size="11.2" fill="#234138">• Frozen plan context + required coverage</text>
+    <text x="708" y="298" font-size="10.4" fill="#4B6B61">Honours deadline, skips &amp; "I don't know" moves</text>
+  </g>
+
+  <g filter="url(#sh)">
+    <rect x="344" y="348" width="296" height="114" rx="10" fill="#FFFFFF" stroke="#0B6A50" stroke-width="1.3"/>
+    <text x="364" y="376" font-size="13.8" font-weight="700" fill="#0B3E30">Background Completion Review</text>
+    <text x="364" y="399" font-size="11.2" fill="#2E4740">• Runs off live path after core topics</text>
+    <text x="364" y="418" font-size="11.2" fill="#2E4740">• Fenced by (turn, rev, plan_version)</text>
+    <text x="364" y="437" font-size="11.2" fill="#2E4740">• Reserves 3.5s reply headroom</text>
+  </g>
+
+  <g filter="url(#sh)">
+    <rect x="688" y="348" width="378" height="114" rx="10" fill="#FFFFFF" stroke="#0B6A50" stroke-width="1.3"/>
+    <text x="708" y="376" font-size="13.8" font-weight="700" fill="#0B3E30">Provider Router &amp; Quota Guard</text>
+    <text x="708" y="399" font-size="11.2" fill="#2E4740">• Rolling TPM reservations &amp; reconciliation</text>
+    <text x="708" y="418" font-size="11.2" fill="#2E4740">• LIVE_INTERVIEW: Groq → Gemini fallback</text>
+    <text x="708" y="437" font-size="11.2" fill="#2E4740">• RetryBudget: jittered backoff + Retry-After</text>
+    <text x="708" y="453" font-size="10" fill="#5D746D">Live 0.25–1.5s (3 tries) · Bg 0.75–6.0s (2 tries)</text>
+  </g>
+
+  <g filter="url(#sh)">
+    <rect x="344" y="486" width="296" height="66" rx="10" fill="#FFFFFF" stroke="#B4C2BC" stroke-width="1.3"/>
+    <text x="364" y="513" font-size="13.5" font-weight="700" fill="#13201C">Authenticated Recruiter API</text>
+    <text x="364" y="534" font-size="11" fill="#4B5F59">Google OAuth · sandboxed JD parser</text>
+  </g>
+
+  <g filter="url(#sh)">
+    <rect x="688" y="486" width="378" height="66" rx="10" fill="#F9FAF9" stroke="#9DB5AC" stroke-width="1.2" stroke-dasharray="4 4"/>
+    <text x="708" y="513" font-size="12.5" font-weight="600" fill="#51645E">Optional Advisory Analyst (off by default)</text>
+    <text x="708" y="534" font-size="10.8" fill="#6F817B">Read-only hints · zero speech or progression authority</text>
+  </g>
+
+  <!-- === EXTERNAL PROVIDERS === -->
+  <g filter="url(#sh)">
+    <rect x="1146" y="152" width="328" height="114" rx="10" fill="#FDF3D7" stroke="#B7830A" stroke-width="1.4"/>
+    <text x="1166" y="180" font-size="14" font-weight="700" fill="#5E4200">Gnani Speech</text>
+    <text x="1166" y="203" font-size="11.2" fill="#6B5217">• Streaming STT (prisma-v3.0, en-IN)</text>
+    <text x="1166" y="222" font-size="11.2" fill="#6B5217">• Recovery REST for buffered gaps</text>
+    <text x="1166" y="241" font-size="11.2" fill="#6B5217">• Streaming TTS (24 kHz response socket)</text>
+  </g>
+
+  <g filter="url(#sh)">
+    <rect x="1146" y="294" width="328" height="106" rx="10" fill="#FDF3D7" stroke="#B7830A" stroke-width="1.4"/>
+    <text x="1166" y="322" font-size="14" font-weight="700" fill="#5E4200">Groq</text>
+    <text x="1166" y="345" font-size="11.2" fill="#6B5217">• Primary live interviewer (default)</text>
+    <text x="1166" y="364" font-size="11.2" fill="#6B5217">• Structured JSON stream (spoken_text last)</text>
+    <text x="1166" y="383" font-size="11.2" fill="#6B5217">• Strict rolling TPM limit (//4 estimate)</text>
+  </g>
+
+  <g filter="url(#sh)">
+    <rect x="1146" y="426" width="328" height="126" rx="10" fill="#FDF3D7" stroke="#B7830A" stroke-width="1.4"/>
+    <text x="1166" y="454" font-size="14" font-weight="700" fill="#5E4200">Google Gemini</text>
+    <text x="1166" y="477" font-size="11.2" fill="#6B5217">• Live fallback before first phrase</text>
+    <text x="1166" y="496" font-size="11.2" fill="#6B5217">• Setup / Auto Configure &amp; refinement</text>
+    <text x="1166" y="515" font-size="11.2" fill="#6B5217">• Completion review (background)</text>
+    <text x="1166" y="534" font-size="11.2" fill="#6B5217">• Post-interview evaluation &amp; audit</text>
+  </g>
+
+  <!-- === DATABASE === -->
+  <g filter="url(#sh)">
+    <rect x="44" y="616" width="466" height="222" rx="14" fill="#FFFFFF" stroke="#80978F" stroke-width="1.6"/>
+    <text x="68" y="650" font-size="15.5" font-weight="700" fill="#13201C">PostgreSQL 18 — Source of Truth</text>
+    <text x="68" y="676" font-size="11.8" fill="#3D524C">• Immutable published plan versions &amp; frozen rubrics</text>
+    <text x="68" y="699" font-size="11.8" fill="#3D524C">• Committed candidate turns + confirmed heard_text</text>
+    <text x="68" y="722" font-size="11.8" fill="#3D524C">• Attempts, owner leases, deadlines &amp; resume hashes</text>
+    <text x="68" y="745" font-size="11.8" fill="#3D524C">• LangGraph checkpoints &amp; durable evaluation jobs</text>
+    <text x="68" y="768" font-size="11.8" fill="#3D524C">• Quota reservations, cooldowns &amp; diagnostics</text>
+    <rect x="68" y="786" width="418" height="30" rx="6" fill="#EEF4F1"/>
+    <text x="277" y="805" text-anchor="middle" font-size="10.8" font-weight="600" fill="#0B5A44">30-day auto-expiry · no raw audio · no DB lock on LLM waits</text>
+  </g>
+
+  <!-- === ASYNC EVAL PIPELINE === -->
+  <g filter="url(#sh)">
+    <rect x="572" y="666" width="194" height="130" rx="10" fill="#E6F2EE" stroke="#0B6A50" stroke-width="1.4"/>
+    <text x="590" y="694" font-size="13.5" font-weight="700" fill="#0B3E30">Evaluation Worker</text>
+    <text x="590" y="718" font-size="11" fill="#234138">• FOR UPDATE SKIP LOCKED</text>
+    <text x="590" y="737" font-size="11" fill="#234138">• 3-min durable job lease</text>
+    <text x="590" y="756" font-size="11" fill="#234138">• Restart-safe retries</text>
+    <text x="590" y="775" font-size="11" fill="#234138">• Excludes superseded turns</text>
+  </g>
+
+  <g filter="url(#sh)">
+    <rect x="802" y="666" width="198" height="130" rx="10" fill="#FFFFFF" stroke="#0B6A50" stroke-width="1.4"/>
+    <text x="820" y="694" font-size="13.5" font-weight="700" fill="#0B3E30">Numbered Span Map</text>
+    <text x="820" y="718" font-size="11" fill="#2E4740">• Eligible turns → s1, s2, …</text>
+    <text x="820" y="737" font-size="11" fill="#2E4740">• Exact (start, end) offsets</text>
+    <text x="820" y="756" font-size="11" fill="#2E4740">• Never crosses gaps</text>
+    <text x="820" y="775" font-size="11" fill="#2E4740">• Model never retypes</text>
+  </g>
+
+  <g filter="url(#sh)">
+    <rect x="1036" y="666" width="212" height="130" rx="10" fill="#FDF3D7" stroke="#B7830A" stroke-width="1.4"/>
+    <text x="1054" y="694" font-size="13.5" font-weight="700" fill="#5E4200">Gemini Eval &amp; Audit</text>
+    <text x="1054" y="718" font-size="11" fill="#6B5217">• Pass 1: SpanEvaluation</text>
+    <text x="1054" y="737" font-size="11" fill="#6B5217">• Pass 2: SpanAudit</text>
+    <text x="1054" y="756" font-size="11" fill="#6B5217">• Cites span_ids only</text>
+    <text x="1054" y="775" font-size="11" fill="#6B5217">• 1 bounded repair pass</text>
+  </g>
+
+  <g filter="url(#sh)">
+    <rect x="1284" y="666" width="188" height="130" rx="10" fill="#E6F2EE" stroke="#0B6A50" stroke-width="1.4"/>
+    <text x="1302" y="694" font-size="13.5" font-weight="700" fill="#0B3E30">Hydration &amp; Math</text>
+    <text x="1302" y="718" font-size="11" fill="#234138">• Exact verbatim copy</text>
+    <text x="1302" y="737" font-size="11" fill="#234138">• Merges adjacent spans</text>
+    <text x="1302" y="756" font-size="11" fill="#234138">• Fraction 0–4 weights</text>
+    <text x="1302" y="775" font-size="11" fill="#234138">• Missing ≠ zero + flags</text>
+  </g>
+
+  <!-- === ARROWS === -->
+  <!-- Candidate <-> Caddy <-> Voice Session -->
+  <path d="M162 278 L162 314" stroke="#2D433C" stroke-width="1.6" marker-end="url(#arr)" marker-start="url(#arr)"/>
+  <path d="M280 342 L302 342 L302 233 L344 233" fill="none" stroke="#0B6A50" stroke-width="1.7" marker-end="url(#arr-g)" marker-start="url(#arr-g)"/>
+
+  <!-- Recruiter <-> Caddy <-> API -->
+  <path d="M162 428 L162 392" stroke="#2D433C" stroke-width="1.6" marker-end="url(#arr)" marker-start="url(#arr)"/>
+  <path d="M280 364 L296 364 L296 519 L344 519" fill="none" stroke="#2D433C" stroke-width="1.6" marker-end="url(#arr)"/>
+
+  <!-- Voice Session <-> Controller -->
+  <path d="M640 218 L688 218" stroke="#0B6A50" stroke-width="1.7" marker-end="url(#arr-g)"/>
+  <text x="664" y="210" text-anchor="middle" font-size="9.5" fill="#0B5A44">turn</text>
+  <path d="M688 250 L640 250" stroke="#0B6A50" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arr-g)"/>
+  <text x="664" y="265" text-anchor="middle" font-size="9.5" fill="#0B5A44">audio</text>
+
+  <!-- Controller <-> Router -->
+  <path d="M877 314 L877 348" stroke="#0B6A50" stroke-width="1.6" marker-end="url(#arr-g)" marker-start="url(#arr-g)"/>
+
+  <!-- Voice Session -> Completion Review -> Controller -->
+  <path d="M492 314 L492 348" stroke="#0B6A50" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arr-g)"/>
+  <path d="M640 378 L664 378 L664 282 L688 282" fill="none" stroke="#0B6A50" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arr-g)"/>
+
+  <!-- Voice Session <-> Gnani -->
+  <path d="M584 152 L584 134 L1108 134 L1108 209 L1146 209" fill="none" stroke="#8C6200" stroke-width="1.6" marker-end="url(#arr-a)" marker-start="url(#arr-a)"/>
+  <rect x="698" y="124" width="298" height="20" rx="5" fill="#F7F6F2"/>
+  <text x="847" y="137" text-anchor="middle" font-size="9.8" font-weight="600" fill="#7D5A09">PCM16 STT stream · 24 kHz TTS stream · gap recovery</text>
+
+  <!-- Router -> Groq / Gemini -->
+  <path d="M1066 382 L1106 382 L1106 347 L1146 347" fill="none" stroke="#8C6200" stroke-width="1.6" marker-end="url(#arr-a)"/>
+  <path d="M1066 428 L1106 428 L1106 472 L1146 472" fill="none" stroke="#8C6200" stroke-width="1.6" marker-end="url(#arr-a)"/>
+
+  <!-- API <-> DB -->
+  <path d="M380 552 L380 616" stroke="#2D433C" stroke-width="1.6" marker-end="url(#arr)" marker-start="url(#arr)"/>
+  <!-- Provider Router / Controller -> DB (cleanly anchored at Router bottom edge!) -->
+  <path d="M664 462 L664 594 L444 594 L444 616" fill="none" stroke="#2D433C" stroke-width="1.5" marker-end="url(#arr)"/>
+  <path d="M744 462 L744 472 L664 472" fill="none" stroke="#2D433C" stroke-width="1.5"/>
+  <rect x="470" y="584" width="166" height="20" rx="5" fill="#F7F6F2"/>
+  <text x="553" y="597" text-anchor="middle" font-size="9.6" font-weight="600" fill="#41544E">turns · heard_text · jobs · quotas</text>
+
+  <!-- DB -> Worker -> Span Map -> Eval -> Hydration -->
+  <path d="M510 731 L572 731" stroke="#0B6A50" stroke-width="1.7" marker-end="url(#arr-g)"/>
+  <path d="M766 731 L802 731" stroke="#0B6A50" stroke-width="1.6" marker-end="url(#arr-g)"/>
+  <path d="M1000 731 L1036 731" stroke="#8C6200" stroke-width="1.6" marker-end="url(#arr-a)"/>
+  <path d="M1248 731 L1284 731" stroke="#0B6A50" stroke-width="1.6" marker-end="url(#arr-g)"/>
+
+  <!-- Hydration -> DB -->
+  <path d="M1378 796 L1378 822 L528 822 L528 772 L510 772" fill="none" stroke="#2D433C" stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#arr)"/>
+  <rect x="742" y="814" width="388" height="19" rx="5" fill="#F7F6F2"/>
+  <text x="936" y="827" text-anchor="middle" font-size="9.6" font-weight="600" fill="#41544E">persisted report JSON (exact turn_id + quote, scoring summary, flags)</text>
+</svg>

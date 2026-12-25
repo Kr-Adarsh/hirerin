@@ -20,8 +20,9 @@ export default function Privacy() {
               Hirerin is an AI interviewer. With your explicit consent,
               microphone audio is streamed to Gnani for speech recognition.
               Interview text is processed by Groq and Google Gemini to conduct
-              and assess the interview. The application does not retain raw
-              audio.
+              and assess the interview. Audio is held briefly in memory for
+              transcription and recovery, then discarded. The application does
+              not store audio recordings.
             </p>
           </section>
           <section>
@@ -53,11 +54,12 @@ export default function Privacy() {
           <section>
             <h2>Service providers</h2>
             <p>
-              No retained audio in Hirerin does not imply that speech and model
-              providers retain no data. Their handling depends on the account
-              configuration and provider terms. Before a public deployment, the
-              operator must verify those settings and publish the actual
-              provider retention details here and in candidate consent.
+              Gnani processes speech; Groq and Google Gemini process interview
+              text. Their retention and data handling depend on the operator’s
+              account settings and provider terms. This page does not establish
+              zero retention by those providers. Ask the recruiter or service
+              operator for the retention settings that apply to your interview
+              before consenting if you need that information.
             </p>
           </section>
           <section>

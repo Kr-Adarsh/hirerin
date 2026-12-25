@@ -7,6 +7,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
+from backend.conversation import recovery_only
 from backend.models import identifier
 
 
@@ -273,6 +274,19 @@ class Store:
             )
             return turn, True
 
+    async def begin_recovery(self, attempt_id, owner, question_id):
+        """Persist an incident before notifications/playback can race a checkpoint."""
+        incident = {"id": identifier(), "resolved": False}
+        row = await self.one(
+            """UPDATE turns t SET metadata=jsonb_set(metadata,'{recovery_incident}',
+            COALESCE(metadata->'recovery_incident',%s))
+            WHERE t.id=%s AND t.attempt_id=%s AND t.speaker='interviewer'
+            AND EXISTS(SELECT 1 FROM attempts a WHERE a.id=t.attempt_id AND a.owner_id=%s
+            AND a.lease_until>now() AND a.status='active') RETURNING metadata->'recovery_incident' AS incident""",
+            (Jsonb(incident), question_id, attempt_id, owner),
+        )
+        return row["incident"] if row else None
+
     async def save_voice_answer(
         self, attempt_id, owner, text, elapsed_ms, metadata, *, final=False, ending=False
     ):
@@ -296,6 +310,69 @@ class Store:
                     (attempt_id, request_id, answer_id),
                 )
             ).fetchone()
+            # Establish recovery context BEFORE the first checkpoint can merge
+            # this identity into an older substantive answer. PostgreSQL owns it,
+            # including across reconnects and overlapping checkpoint/final writes.
+            recovery = None
+            if not existing:
+                recovery = await (
+                    await conn.execute(
+                        """SELECT id,metadata FROM turns WHERE attempt_id=%s AND speaker='interviewer'
+                        AND metadata->>'recovery_prompt'='true' ORDER BY sequence DESC LIMIT 1""",
+                        (attempt_id,),
+                    )
+                ).fetchone()
+            if existing:
+                for key in ("after_recovery", "recovery_incident_id"):
+                    if key in existing["metadata"]:
+                        metadata = {**metadata, key: existing["metadata"][key]}
+            if not existing and metadata.get("answer_to_turn_id"):
+                anchor = await (
+                    await conn.execute(
+                        "SELECT metadata->'recovery_incident' AS incident FROM turns WHERE id=%s AND attempt_id=%s",
+                        (metadata["answer_to_turn_id"], attempt_id),
+                    )
+                ).fetchone()
+                if anchor and anchor["incident"]:
+                    metadata = {
+                        **metadata,
+                        "after_recovery": True,
+                        "recovery_incident_id": anchor["incident"]["id"],
+                    }
+            if not existing and recovery and not metadata.get("after_recovery"):
+                newer_question = await (
+                    await conn.execute(
+                        """SELECT id FROM turns WHERE attempt_id=%s AND speaker='interviewer'
+                        AND sequence>(SELECT sequence FROM turns WHERE id=%s)
+                        AND metadata->>'action' IN ('ask','probe','move_on','clarify','finish')
+                        AND metadata->>'recovery_prompt' IS DISTINCT FROM 'true'
+                        AND (heard_text!='' OR COALESCE((metadata->>'playback_ms')::float,0)>=160)
+                        LIMIT 1""",
+                        (attempt_id, recovery["id"]),
+                    )
+                ).fetchone()
+                if not newer_question:
+                    metadata = {
+                        **metadata,
+                        "after_recovery": True,
+                        "recovery_incident_id": recovery["metadata"].get(
+                            "recovery_incident_id", recovery["id"]
+                        ),
+                    }
+                    if not metadata.get("answer_to_turn_id") and recovery["metadata"].get("recovery_target"):
+                        metadata["answer_to_turn_id"] = recovery["metadata"]["recovery_target"]
+            if metadata.get("after_recovery"):
+                # A provisional 'please continue' may later grow into a mixed
+                # substantive answer. Reclassify the full current capture each time.
+                metadata = dict(metadata)
+                if recovery_only(text, after_recovery=True):
+                    metadata["conversation_kind"] = "recovery"
+                    metadata["recovery_resolution"] = "acknowledged"
+                elif metadata.get("conversation_kind") == "recovery":
+                    metadata.pop("conversation_kind")
+                    metadata["recovery_resolution"] = "continued"
+                else:
+                    metadata["recovery_resolution"] = "continued"
             if existing and (
                 existing["metadata"].get("voice_answer_id") != answer_id
                 or metadata["voice_revision"] <= existing["metadata"].get("voice_revision", -1)
@@ -306,6 +383,12 @@ class Store:
                 return None, False
             if existing and not text.strip() and existing["text"].strip():
                 text = existing["text"]
+            if metadata.get("after_recovery"):
+                await conn.execute(
+                    """UPDATE turns SET metadata=jsonb_set(metadata,'{recovery_incident,resolved}','true')
+                    WHERE attempt_id=%s AND metadata->'recovery_incident'->>'id'=%s""",
+                    (attempt_id, metadata.get("recovery_incident_id")),
+                )
             prefix, prefix_segments = "", []
             row_id, row_request = answer_id, request_id
             aliases = [answer_id]
@@ -443,6 +526,19 @@ class Store:
                 """UPDATE attempts SET status='processing', ended_at=now(), finish_reason=%s,
                 owner_id=NULL,lease_until=NULL,response_state='idle' WHERE id=%s""",
                 (reason, attempt_id),
+            )
+            # Preserve finalized, verified candidate speech that was only awaiting live model
+            # classification when the interview closed; keep uncertain/unfinished/held/recognizing incomplete.
+            await conn.execute(
+                """UPDATE turns SET metadata=metadata||'{"completion_state":"complete"}'
+                WHERE attempt_id=%s AND speaker='candidate'
+                AND metadata->>'completion_state'='pending'
+                AND COALESCE((metadata->>'uncertain')::boolean,false)=false
+                AND COALESCE((metadata->>'continuation_incomplete')::boolean,false)=false
+                AND COALESCE((metadata->>'unfinished')::boolean,false)=false
+                AND COALESCE(metadata->>'acoustic_endpoint','') IN ('complete','wait')
+                AND btrim(text)!=''""",
+                (attempt_id,),
             )
             await conn.execute(
                 """UPDATE turns SET metadata=metadata||'{"completion_state":"incomplete","unfinished":true}'

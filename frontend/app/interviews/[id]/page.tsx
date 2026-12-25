@@ -5,6 +5,7 @@ import { WorkspaceShell } from "@/components/WorkspaceShell";
 import { PlanEditor } from "@/components/PlanEditor";
 import { api } from "@/lib/api";
 import type { Interview, Plan } from "@/lib/types";
+import { timePlan } from "@/lib/time-plan";
 
 export default function InterviewPage({
   params,
@@ -54,6 +55,7 @@ export default function InterviewPage({
     (sum, q) => sum + q.expected_seconds,
     0,
   );
+  const budget = shown ? timePlan(shown) : null;
   return (
     <WorkspaceShell section="interviews">
       <Link href="/dashboard?view=interviews" className="back">
@@ -286,8 +288,18 @@ export default function InterviewPage({
                   {shown?.questions.length === 1 ? "question" : "questions"}.
                 </p>
                 <small>
-                  The remaining time is shared between adaptive follow-ups and
-                  other competencies. This is an estimate, not a fixed script.
+                  {budget?.valid && (
+                    <>
+                      {budget.reserve}s allowed for thinking and transitions.{" "}
+                      {budget.flexible}s available beyond the required plan for
+                      adaptive questions and follow-ups.{" "}
+                      {budget.tight &&
+                        "The required plan needs more breathing room. "}
+                    </>
+                  )}
+                  These are planning estimates, not limits on individual
+                  answers. Required questions are a minimum, not the total
+                  question count.
                 </small>
               </section>
               <section className="panel">

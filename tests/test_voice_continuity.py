@@ -652,6 +652,66 @@ async def test_pause_at_rotation_still_allows_the_next_intentional_barge_in(monk
         await s.close()
 
 
+@pytest.mark.parametrize("smart", [True, False, "failed"])
+async def test_short_quiet_vad_interruption_preserves_onset_and_answer(monkeypatch, smart):
+    s, captures, answers, _, _, errors, _ = make_input(monkeypatch, smart=smart)
+    onsets = []
+
+    async def confirmed():
+        onsets.append(s.total_samples)
+
+    s.on_speech = confirmed
+    frames = [i.to_bytes(2, "little") * 512 for i in range(1, 5)]
+    try:
+        # Two silent frames plus four quiet PCM frames (far below the old
+        # browser threshold). The injected VAD controls speech classification.
+        await s.feed(bytes(2048))
+        for frame in frames[:3]:
+            await s.feed(frame)
+        assert not onsets and not captures
+        await s.feed(frames[3])
+        assert onsets == [6 * 512]  # 128 ms of confirmed speech, no extra wait.
+        assert captures[0].frames == [bytes(1024), bytes(1024), *frames]
+        await stop(s)
+        assert [text for text, _ in answers] == ["w1 w2 w3 w4"]
+        assert not errors
+    finally:
+        await s.close()
+
+
+@pytest.mark.parametrize("kind", ["knocks", "air_noise", "tone"])
+async def test_real_silero_non_speech_does_not_trigger_interruption(monkeypatch, kind):
+    import numpy as np
+
+    from backend.voice import VAD as SileroVAD
+
+    s, captures, _, _, _, errors, _ = make_input(monkeypatch, smart=False)
+    s.vad = SileroVAD()
+    onsets = []
+
+    async def confirmed():
+        onsets.append(True)
+
+    s.on_speech = confirmed
+    rng = np.random.default_rng(42)
+    samples = np.zeros(16000 * 2)
+    if kind == "knocks":
+        for start in (0, 8000, 16000):
+            t = np.arange(1600)
+            samples[start : start + 1600] = 0.7 * np.exp(-t / 180) * rng.uniform(-1, 1, 1600)
+    elif kind == "air_noise":
+        samples = 0.12 * rng.uniform(-1, 1, len(samples))
+    else:
+        samples = 0.2 * np.sin(2 * np.pi * 1000 * np.arange(len(samples)) / 16000)
+    pcm = (samples * 32767).astype("<i2").tobytes()
+    try:
+        for start in range(0, len(pcm), 1024):
+            await s.feed(pcm[start : start + 1024])
+        assert not onsets and not captures and not errors
+    finally:
+        await s.close()
+
+
 async def test_disconnect_preserves_checkpoint_identity_and_known_prefix(monkeypatch):
     s, captures, answers, checkpoints, _, _, _ = make_input(monkeypatch)
     await speak(s, 1000)
@@ -724,18 +784,21 @@ def test_unrecoverable_answer_requests_only_missing_speech_then_accepts_continua
         events = heard(ws)
         phrases = [e["text"] for e in events if e["type"] == "phrase"]
         if not prefix:
-            assert phrases == [
-                "Some audio could not be captured. Please briefly repeat what you wanted to share, or continue when ready."
-            ]
+            # Modified A: never ask to repeat with a capture-error prompt; skip cleanly without LLM.
+            assert not any("Some audio" in p for p in phrases)
             assert client.app.state.models.calls == []
+            while True:
+                ev = ws.receive_json()
+                if ev["type"] == "completed":
+                    break
         else:
             # When substantive recognized text exists, progress normally without a hardcoded speech_gap loop.
             assert not any("Some audio" in p for p in phrases)
-        answer(ws, "I would use a unique database key.", "restated-missing-part")
-        heard(ws)
-        ws.send_json({"type": "end"})
-        while ws.receive_json()["type"] != "completed":
-            pass
+            answer(ws, "I would use a unique database key.", "restated-missing-part")
+            heard(ws)
+            ws.send_json({"type": "end"})
+            while ws.receive_json()["type"] != "completed":
+                pass
     rows = query(
         client,
         "SELECT text,metadata FROM turns WHERE attempt_id=%s AND speaker='candidate' ORDER BY sequence",
@@ -743,8 +806,9 @@ def test_unrecoverable_answer_requests_only_missing_speech_then_accepts_continua
     )
     if not prefix:
         # No phantom empty candidate turn persisted for an empty capture.
-        assert [r["text"] for r in rows] == ["I would use a unique database key."]
-        assert not rows[0]["metadata"].get("uncertain")
+        assert rows == []
+        att = query(client, "SELECT finish_reason FROM attempts WHERE id=%s", (attempt["id"],))[0]
+        assert att["finish_reason"] == "capture_unavailable_exhausted"
     else:
         assert rows[0]["text"] == prefix and rows[0]["metadata"]["continuation_incomplete"]
         assert rows[1]["text"] == "I would use a unique database key." and not rows[1]["metadata"].get(

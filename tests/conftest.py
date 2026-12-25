@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from backend.app import create_app
 from backend.config import Settings
-from backend.models import Evaluation, EvidenceAudit
+from backend.models import CompletionAudit, Evaluation, EvidenceAudit
 
 TEST_DATABASE = os.getenv(
     "TEST_DATABASE_URL", "postgresql://hirerin:local-test-only@127.0.0.1:55432/hirerin_test"
@@ -56,25 +56,35 @@ class FakeModels:
             t["text"] for t in reversed(context["recent_transcript"]) if t["speaker"] == "candidate"
         )
         await asyncio.sleep(0.04)
-        yield (
-            json.dumps(
-                {
-                    "action": "probe",
-                    "objective_id": "reliable-writes",
-                    "required_question_id": None,
-                    "covered_question_ids": [],
-                }
-            )
-            + "\n"
-        )
         if "reconciliation" in latest:
-            yield "What trade-off would you make between retry latency and operational complexity?"
+            spoken = "What trade-off would you make between retry latency and operational complexity?"
         elif "unique" in latest:
-            yield "The provider charged the card, but your server crashed before saving the result. What would you do on retry?"
+            spoken = "The provider charged the card, but your server crashed before saving the result. What would you do on retry?"
         else:
-            yield "Suppose two requests both finish that check before either writes. What happens?"
+            spoken = "Suppose two requests both finish that check before either writes. What happens?"
+        yield json.dumps(
+            {
+                "action": "probe",
+                "answer_decision": "probe",
+                "unresolved_aspect": "A concrete failure case in the stated approach",
+                "decision_reason": "The saved answer leaves a failure case unexplored.",
+                "objective_id": "reliable-writes",
+                "required_question_id": None,
+                "spoken_text": spoken,
+            }
+        )
 
     async def structured(self, messages, schema, **kwargs):
+        if schema is CompletionAudit:
+            payload = json.loads(messages[1]["content"])
+            target = payload["targets"][0]
+            return CompletionAudit(
+                decision="continue",
+                competency_id=target["competency_id"],
+                anchor=target["anchor"],
+                question="How would you test a failure case for the specific approach you described?",
+                reason="A relevant practical condition remains unexplored in this synthetic interview.",
+            )
         if schema is EvidenceAudit:
             return EvidenceAudit(unsupported=[])
         payload = json.loads(messages[1]["content"])
@@ -177,7 +187,7 @@ def heard(ws, *, begin=True):
     welcome_gen = None
     while True:
         event = ws.receive_json()
-        if event["type"] == "error":
+        if event["type"] in {"error", "response_delay"}:
             raise AssertionError(event)
         if welcome_gen is not None and event.get("generation") == welcome_gen:
             continue

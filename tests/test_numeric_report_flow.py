@@ -4,9 +4,8 @@ from conftest import answer, consent, csrf, heard, login, query
 from psycopg.types.json import Jsonb
 from test_reliability import socket
 
-from backend.models import EvidenceAudit, NumericEvaluation
+from backend.models import NumericEvaluation
 from backend.seed import example_plan
-from tests.evaluation_fixtures import accepted_audit
 
 
 def test_numeric_report_worker_results_and_legacy_snapshot_stay_separate(client, monkeypatch):
@@ -57,27 +56,33 @@ def test_numeric_report_worker_results_and_legacy_snapshot_stay_separate(client,
     )[0]["id"]
 
     async def model(messages, schema, **kwargs):
-        if schema is EvidenceAudit:
-            return accepted_audit(messages)
-        assert schema is NumericEvaluation
-        return NumericEvaluation(
-            summary="Local uniqueness demonstrated; recovery remains unresolved.",
-            assessments=[
-                dict(
-                    competency_id="reliable-writes",
-                    status="assessed",
-                    rating=2,
-                    summary="Demonstrates a local safeguard.",
-                    evidence=[
-                        dict(
-                            turn_id=candidate,
-                            quote="a durable unique key",
-                            supports="A stated local constraint.",
-                        )
-                    ],
-                    next_question="How would you recover an unknown provider outcome?",
-                )
-            ],
+        from backend.models import SpanAudit, SpanEvaluation
+        from tests.evaluation_fixtures import accepted_span_audit, span_eval_from_report
+
+        if schema is SpanAudit:
+            return accepted_span_audit(messages)
+        assert schema is SpanEvaluation
+        return span_eval_from_report(
+            NumericEvaluation(
+                summary="Local uniqueness demonstrated; recovery remains unresolved.",
+                assessments=[
+                    dict(
+                        competency_id="reliable-writes",
+                        status="assessed",
+                        rating=2,
+                        summary="Demonstrates a local safeguard.",
+                        evidence=[
+                            dict(
+                                turn_id=candidate,
+                                quote="a durable unique key",
+                                supports="A stated local constraint.",
+                            )
+                        ],
+                        next_question="How would you recover an unknown provider outcome?",
+                    )
+                ],
+            ),
+            messages,
         )
 
     monkeypatch.setattr(client.app.state.models, "structured", model)

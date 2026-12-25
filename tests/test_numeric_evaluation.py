@@ -4,9 +4,9 @@ import json
 import pytest
 
 from backend.evaluation import evaluate, validate_evidence
-from backend.models import EvidenceAudit, NumericEvaluation, Plan
+from backend.models import NumericEvaluation, Plan, SpanAudit, SpanEvaluation
 from backend.seed import example_plan
-from tests.evaluation_fixtures import accepted_audit
+from tests.evaluation_fixtures import accepted_span_audit, span_eval_from_report
 
 
 def plan():
@@ -91,7 +91,11 @@ def test_numeric_evidence_fails_safely_on_broken_identity_or_citation(mutation):
 async def test_numeric_report_math_critical_review_and_normal_finish_use_assessment_status(rating):
     class Models:
         async def structured(self, messages, schema, **kwargs):
-            return accepted_audit(messages) if schema is EvidenceAudit else result(rating)
+            return (
+                accepted_span_audit(messages)
+                if schema is SpanAudit
+                else span_eval_from_report(result(rating), messages)
+            )
 
     report = await evaluate(
         Models(),
@@ -129,11 +133,11 @@ async def test_semantic_audit_rejects_hint_repetition_and_unsubstantiated_high_r
         async def structured(self, messages, schema, **kwargs):
             calls.append(schema)
             return (
-                EvidenceAudit(
+                SpanAudit(
                     unsupported=["Repeats the interviewer's hint without explaining the mechanism."]
                 )
-                if schema is EvidenceAudit
-                else result(4)
+                if schema is SpanAudit
+                else span_eval_from_report(result(4), messages)
             )
 
     report = await evaluate(
@@ -143,7 +147,7 @@ async def test_semantic_audit_rejects_hint_repetition_and_unsubstantiated_high_r
     )
     assert report.scoring.final_score is None and report.scoring.coverage == 0
     assert report.assessments[0].status == "insufficient_evidence"
-    assert calls == [NumericEvaluation, EvidenceAudit] * 2
+    assert calls == [SpanEvaluation, SpanAudit] * 2
 
 
 async def test_uncertain_only_answer_needs_no_inference_and_preserves_followup():
@@ -185,8 +189,8 @@ async def test_v2_audit_uses_gemini_and_preserves_provider_failure_boundary():
     class Models:
         async def structured(self, messages, schema, *, provider="gemini", **kwargs):
             calls.append((schema, provider))
-            if schema is NumericEvaluation:
-                return result(2)
+            if schema is SpanEvaluation:
+                return span_eval_from_report(result(2), messages)
             raise ProviderError("provider_http_400")
 
     with pytest.raises(ProviderError, match="temporarily unavailable") as failure:
@@ -196,4 +200,68 @@ async def test_v2_audit_uses_gemini_and_preserves_provider_failure_boundary():
             [turn("answer", "I would enforce a database unique key.")],
         )
     assert failure.value.code == "provider_http_400"
-    assert calls == [(NumericEvaluation, "gemini"), (EvidenceAudit, "gemini")]
+    assert calls == [(SpanEvaluation, "gemini"), (SpanAudit, "gemini")]
+
+
+async def test_numbered_spans_preserve_exact_stt_and_merge_contiguous_only():
+    from backend.evaluation import hydrate_span_ids, numbered_spans
+
+    raw = (
+        "So resonance of a thing is when the model is simple. "
+        "Overfitting. People to. Understand things too well. "
+        "Precision and recall handle class imbalance."
+    )
+    turns = [turn("t1", raw)]
+    catalog, span_map = numbered_spans(turns)
+    assert len(catalog) >= 3
+    for item in catalog:
+        entry = span_map[item["span_id"]]
+        assert turns[0]["text"][entry["start"] : entry["end"]] == item["text"]
+
+    # Contiguous adjacent spans merge seamlessly without ellipses.
+    merged, unknown = hydrate_span_ids(["s2", "s3"], span_map, turns)
+    assert not unknown and len(merged) == 1
+    assert merged[0][0] == "t1" and merged[0][1] in raw
+
+    # Non-adjacent spans stay separate (never spliced with "...").
+    separate, unknown = hydrate_span_ids(["s1", catalog[-1]["span_id"]], span_map, turns)
+    assert not unknown and len(separate) == 2
+    assert "..." not in separate[0][1] and "..." not in separate[1][1]
+
+    # Unknown span ID triggers safe rejection instead of inventing a quote.
+    _, unknown = hydrate_span_ids(["s999"], span_map, turns)
+    assert unknown == ["s999"]
+
+
+async def test_noisy_stt_answer_scores_cleanly_via_span_ids_without_retyping():
+    from backend.models import SpanAssessment, SpanEvaluation, SpanEvidence
+
+    noisy = (
+        "So resonance of a thing is when the model is very simple. "
+        "Overfitting. People to. Understand things too well, catching noise."
+    )
+    turns = [turn("c1-turn", noisy)]
+
+    class Models:
+        async def structured(self, messages, schema, **kwargs):
+            if schema is SpanAudit:
+                return accepted_span_audit(messages)
+            payload = json.loads(messages[1]["content"])
+            all_ids = [s["span_id"] for s in payload["evidence_spans"]]
+            return SpanEvaluation(
+                summary="Demonstrates overfitting and underfitting via numbered spans.",
+                assessments=[
+                    SpanAssessment(
+                        competency_id="reliable-writes",
+                        status="assessed",
+                        rating=3,
+                        summary="Explains both phenomena despite rough STT phrasing.",
+                        evidence=[SpanEvidence(span_ids=all_ids, supports="Covers both concepts.")],
+                    )
+                ],
+            )
+
+    report = await evaluate(Models(), {"plan": plan().model_dump(), "finish_reason": "candidate_end"}, turns)
+    assert report.scoring.final_score == 75
+    assert report.scoring.coverage == 100
+    assert report.assessments[0].evidence[0].quote == noisy

@@ -65,10 +65,31 @@ class Harness:
             action = self.actions.pop(0)
             if isinstance(action, Exception):
                 raise action
-            yield json.dumps(action) + "\n"
+            action = dict(action)
+            if action["action"] not in {"wait", "listen", "repeat"}:
+                action.setdefault("answer_decision", "probe" if action["action"] == "probe" else "clarify" if action["action"] == "clarify" else "advance")
+                action.setdefault("unresolved_aspect", "verification of the described outcome")
+                action.setdefault("decision_reason", "The fixture tests the next local evidence opportunity.")
             if action["action"] == "listen":
+                listen_obj = {
+                    "action": "listen",
+                    "objective_id": action.get("objective_id") or "reliable-writes",
+                    "required_question_id": action.get("required_question_id"),
+                    "input_relation": action.get("input_relation", "continuation"),
+                    "wait_seconds": None,
+                    "assessment_anchor": None,
+                    "continuation_question": "",
+                    "answer_decision": None,
+                    "unresolved_aspect": "",
+                    "decision_reason": "",
+                }
+                prefix = json.dumps(listen_obj)[:-1] + ', "spoken_text": "'
+                yield prefix
                 raise AssertionError("listen must close upstream before reading speech")
-            yield "Take your time." if action["action"] == "wait" else "How would you verify the outcome?"
+            action["spoken_text"] = (
+                "Take your time." if action["action"] == "wait" else "How would you verify the outcome?"
+            )
+            yield json.dumps(action)
 
         original_speech = client.app.state.speech.stream
 
@@ -324,13 +345,15 @@ def test_recognition_failure_does_not_become_candidate_silence(client, monkeypat
         assert "provider_error:" + code in recorded
 
 
-def test_model_failure_retains_input_and_does_not_automatically_reconsider_it(client, monkeypatch):
+def test_model_failure_retries_within_budget_then_retains_input_without_silence_reconsideration(
+    client, monkeypatch
+):
     harness = Harness(
         client,
         monkeypatch,
         [0.42],
         ["A completed but uncertain-sounding explanation."],
-        [ProviderError("minute_quota")],
+        [ProviderError("minute_quota"), ProviderError("minute_quota")],
     )
     _, share = published(client)
     attempt = consent(client, share)
@@ -340,16 +363,22 @@ def test_model_failure_retains_input_and_does_not_automatically_reconsider_it(cl
         harness.feed(session, 4, True)
         harness.feed(session, 60)
 
-        async def blocked():
-            await until(lambda: session.quiet_blocked and not session.response)
+        async def settled():
+            await until(
+                lambda: not session.response
+                and (
+                    session.quiet_blocked
+                    or bool(session.turn and session.turn["metadata"].get("fallback_reason"))
+                )
+            )
 
-        client.portal.call(blocked)
+        client.portal.call(settled)
         tick(client, session, 60)
-        assert len(harness.calls) == 1
+        assert len(harness.calls) == 2
         row = query(
             client, "SELECT * FROM turns WHERE attempt_id=%s AND speaker='candidate'", (attempt["id"],)
         )[0]
-        assert row["metadata"]["completion_state"] == "pending" and not row["metadata"].get(
+        assert row["metadata"]["completion_state"] in {"pending", "complete"} and not row["metadata"].get(
             "silence_no_response"
         )
 
@@ -374,11 +403,9 @@ def test_resumed_speech_cancels_obsolete_semantic_decision_and_merges_pending_in
             except asyncio.CancelledError:
                 cancelled.set()
                 await release.wait()
-            yield '{"action":"probe"}\n'
-            yield "This obsolete question must never be heard."
+            yield '{"action":"probe","answer_decision":"probe","unresolved_aspect":"verification after recovery","decision_reason":"The fixture needs an outcome verification.","spoken_text":"This obsolete question must never be heard."}'
         else:
-            yield '{"action":"probe"}\n'
-            yield "What would you verify after recovery?"
+            yield '{"action":"probe","answer_decision":"probe","unresolved_aspect":"verification after recovery","decision_reason":"The fixture needs an outcome verification.","spoken_text":"What would you verify after recovery?"}'
 
     monkeypatch.setattr(client.app.state.models, "stream", stream)
     _, share = published(client)

@@ -109,15 +109,9 @@ export function AssessmentView({
       });
   }, [tab, highlight]);
   const measured =
-    attempt.diagnostics?.filter((d) =>
-      [
-        "speech_end_to_audible_ms",
-        "interruption_to_silence_ms",
-        "event_loop_lag_ms",
-        "audio_queue_age_ms",
-        "playback_gap_ms",
-      ].includes(d.name),
-    ) || [];
+    attempt.diagnostics?.filter((d) => d.name.endsWith("_ms")) || [];
+  const serviceEvents =
+    attempt.diagnostics?.filter((d) => !d.name.endsWith("_ms")) || [];
   const date = new Date(attempt.created_at).toLocaleDateString(undefined, {
     day: "numeric",
     month: "short",
@@ -553,22 +547,22 @@ export function AssessmentView({
                           )}
                           {hasGap && (
                             <p className="notice">
-                              Some speech could not be recovered. Verified
-                              portions remain eligible; missing speech is not
-                              counted against the candidate.
+                              Some speech could not be recovered. Independently
+                              verified portions remain eligible; missing speech
+                              is not counted against the candidate.
                             </p>
                           )}
                           {!hasGap && hasRecovered && (
                             <small>
-                              Recovered from backup transcription · verified.
+                              Speech recovered · evidence checks still apply.
                             </small>
                           )}
                           {!hasGap &&
                             t.metadata?.uncertain === true &&
                             kind !== "recovery" && (
                               <p className="notice">
-                                Transcription uncertain · excluded from scoring
-                                until verified.
+                                Some wording is uncertain. Only independently
+                                verified portions can support scoring.
                               </p>
                             )}
                         </>
@@ -662,7 +656,7 @@ export function AssessmentView({
             {sample ? (
               <p>No measured latency is shown for synthetic data.</p>
             ) : !measured.length ? (
-              <p>No measurements have been recorded yet.</p>
+              <p>No latency samples were recorded for this attempt.</p>
             ) : (
               <dl>
                 {Array.from(new Set(measured.map((d) => d.name))).map(
@@ -691,6 +685,36 @@ export function AssessmentView({
               Client timing estimates playback using the audio clock and
               reported device latency. It does not replace real listening.
             </p>
+            {!sample && serviceEvents.length > 0 && (
+              <details>
+                <summary>Speech and service events</summary>
+                <p>
+                  These events help troubleshoot speech and service activity.
+                  Review concerns above identify unresolved assessment issues;
+                  an event count alone is not candidate evidence.
+                </p>
+                <dl>
+                  {Array.from(new Set(serviceEvents.map((d) => d.name))).map(
+                    (name) => {
+                      const values = serviceEvents.filter(
+                        (d) => d.name === name,
+                      );
+                      return (
+                        <div key={name}>
+                          <dt>{name.replaceAll("_", " ")}</dt>
+                          <dd>
+                            Latest value: {values[values.length - 1].value}{" "}
+                            <small>
+                              ({values.length} records, {values[0].kind})
+                            </small>
+                          </dd>
+                        </div>
+                      );
+                    },
+                  )}
+                </dl>
+              </details>
+            )}
           </details>
           {!sample && (
             <section className={`panel ${styles.retention}`}>

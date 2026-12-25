@@ -4,10 +4,15 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const ts = require('../frontend/node_modules/typescript');
 const sent = [];
+const microphone = [];
 class Socket {
   static OPEN = 1;
   readyState = 1;
-  send(raw) { sent.push(JSON.parse(raw)); }
+  bufferedAmount = 0;
+  send(raw) {
+    if (typeof raw === 'string') sent.push(JSON.parse(raw));
+    else microphone.push(raw);
+  }
   close() {}
 }
 const sandbox = {
@@ -69,4 +74,41 @@ client.playbackChunks = [{ phraseId: 'suspended', start: 0.1, end: 0.8 }];
 offset = sent.length;
 client.flush();
 assert.equal(sent.length, offset);
-console.log('Playback ordering, partial exposure, device latency, interruption and queued-audio checks passed.');
+// Loud non-speech and quiet speech both keep streaming without a local cutoff.
+const automatic = new sandbox.exports.VoiceClient(() => {}, () => {});
+automatic.connect('synthetic');
+automatic.active = true;
+automatic.generation = 4;
+automatic.speaking = true;
+automatic.context = { currentTime: 1, state: 'running', baseLatency: .02, outputLatency: .03 };
+automatic.lastPlaybackReport = -Infinity;
+automatic.playbackChunks = [{ phraseId: 'ongoing', start: 0, end: 2 }];
+automatic.phraseEnds.set('ongoing', 2);
+let stopped = 0;
+automatic.playing.add({ stop() { stopped++; }, disconnect() {} });
+offset = sent.length;
+const firstFrame = microphone.length;
+for (const amplitude of [.4, .001]) {
+  for (let i = 0; i < 8; i++) automatic.frame(new Float32Array(512).fill(amplitude));
+}
+assert.equal(microphone.length - firstFrame, 16);
+assert.equal(new DataView(microphone[firstFrame]).getInt16(0, true), Math.round(.4 * 32767));
+assert.equal(new DataView(microphone[firstFrame + 8]).getInt16(0, true), Math.round(.001 * 32767));
+assert.equal(stopped, 0);
+assert.equal(automatic.speaking, true);
+assert.equal(automatic.blocked, false);
+assert.equal(automatic.phraseEnds.get('ongoing'), 2);
+assert(!sent.slice(offset).some(e => e.type === 'interrupt'));
+assert(sent.slice(offset).some(e => e.type === 'playback_progress' && e.generation === 4));
+// Only a server clear discards playback. Its acknowledgement uses the old
+// generation, and late old audio cannot restart the cancelled question.
+offset = sent.length;
+automatic.socket.onmessage({ data: JSON.stringify({ type: 'clear', generation: 5 }) });
+assert.equal(stopped, 1);
+assert.equal(automatic.generation, 5);
+assert.equal(automatic.blocked, true);
+assert.equal(automatic.playing.size, 0);
+assert(!sent.slice(offset).some(e => e.type === 'delivered'));
+automatic.socket.onmessage({ data: JSON.stringify({ type: 'audio', generation: 4, pcm: 'invalid', phrase_id: 'late' }) });
+assert.equal(automatic.playing.size, 0);
+console.log('Playback continuity, continuous loud/quiet PCM, VAD clear, generation fencing and acknowledgements passed.');
