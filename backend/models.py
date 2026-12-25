@@ -181,7 +181,11 @@ def build_live_turn_schema(plan, state):
         }
     properties["spoken_text"] = {
         "type": "string",
-        "description": "ONLY the words spoken aloud to the candidate. Empty string ONLY when action='listen'.",
+        "description": (
+            "ONLY the words spoken aloud to the candidate. Empty string ONLY when action='listen'. "
+            "For ask, probe, or move_on, speak a continuing question (no farewell or closing); "
+            "farewell/closing language is ONLY allowed when action='finish'."
+        ),
     }
     return {
         "type": "object",
@@ -356,6 +360,73 @@ class NumericAssessment(Model):
 class NumericEvaluation(Evaluation):
     rubric_version: Literal[2] = 2
     assessments: list[NumericAssessment]
+
+
+class SpanEvidence(Model):
+    span_ids: list[str] = Field(min_length=1, max_length=12)
+    supports: str = Field(min_length=1, max_length=1500)
+    kind: Literal["supporting", "conflicting"] = "supporting"
+
+
+class SpanQualification(Model):
+    requirement: str
+    status: Literal["self_reported", "missing", "uncertain"]
+    span_ids: list[str] = Field(default_factory=list, max_length=6)
+
+
+class SpanAssessment(Model):
+    competency_id: str
+    status: Literal["assessed", "insufficient_evidence"]
+    rating: int | None = Field(default=None, ge=0, le=4, strict=True)
+    summary: str = Field(min_length=1, max_length=2000)
+    evidence: list[SpanEvidence] = Field(default_factory=list, max_length=12)
+    next_question: str = Field(default="", max_length=1000)
+
+    @model_validator(mode="after")
+    def consistent_status(self):
+        if (self.status == "assessed") != (self.rating is not None):
+            raise ValueError("Only assessed criteria have a numeric rating.")
+        return self
+
+
+class SpanEvaluation(Model):
+    rubric_version: Literal[2] = 2
+    summary: str = Field(min_length=1, max_length=3000)
+    strengths: list[str] = Field(default_factory=list, max_length=10)
+    gaps: list[str] = Field(default_factory=list, max_length=10)
+    assessments: list[SpanAssessment]
+    qualifications: list[SpanQualification] = Field(default_factory=list)
+    needs_review: list[str] = Field(default_factory=list)
+
+
+class SpanConditionEvidence(Model):
+    condition: str = Field(
+        min_length=1,
+        max_length=2000,
+        description="A mandatory condition of the published description; preserve the meaning and scope.",
+    )
+    basis: Literal["direct", "equivalent", "inferred", "missing", "contradicted", "interviewer_only"]
+    span_ids: list[str] = Field(default_factory=list, max_length=12)
+    supports: str = Field(default="", max_length=1500)
+    gap_independent: bool = Field(
+        default=False,
+        description="True only after verifying the cited spans do not depend on missing speech, cut boundaries, or an unfinished correction.",
+    )
+
+
+class SpanAuditCheck(Model):
+    target: Literal["criterion", "qualification"]
+    identity: str
+    description: str
+    conditions: list[SpanConditionEvidence] = Field(min_length=1, max_length=20)
+    reviewed_turn_ids: list[str] = Field(default_factory=list, max_length=200)
+    lower_levels_considered: list[int] = Field(default_factory=list, max_length=5)
+    missing_conditions: list[str] = Field(default_factory=list, max_length=20)
+
+
+class SpanAudit(Model):
+    unsupported: list[str | AuditRejection] = Field(default_factory=list)
+    checks: list[SpanAuditCheck] = Field(default_factory=list, max_length=32)
 
 
 class ScoreSummary(Model):

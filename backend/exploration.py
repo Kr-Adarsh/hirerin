@@ -174,7 +174,24 @@ def invalid_completion_target(audit, plan, state, turns):
     return None
 
 
-async def audit_completion(models, messages, state, plan, *, metric=None):
+async def audit_completion(models, messages, state, plan, *, metric=None, background=False):
+    cached = state.get("cached_completion_review")
+    if isinstance(cached, dict) and not background:
+        state["completion_audit"] = dict(cached.get("audit") or {})
+        if cached.get("generation_feedback"):
+            state["generation_feedback"] = cached["generation_feedback"]
+        if cached.get("finish_guard"):
+            state["finish_guard"] = cached["finish_guard"]
+        if cached.get("attention_id"):
+            criterion = next((c for c in plan.competencies if c.id == cached["attention_id"]), None)
+            if criterion:
+                if metric:
+                    await metric("completion_review_cache_hit", 1)
+                return criterion, cached.get("question")
+        elif cached.get("finish_guard") == "anchor_reviewed":
+            if metric:
+                await metric("completion_review_cache_hit", 1)
+            return None, None
     if state.get("completion_review_attempted"):
         if metric:
             await metric("completion_review_duplicate_avoided", 1)
@@ -255,7 +272,7 @@ async def audit_completion(models, messages, state, plan, *, metric=None):
                     {"role": "user", "content": json.dumps(payload)},
                 ],
                 CompletionAudit,
-                background=False,
+                background=background,
                 compact_schema=True,
             )
         if not isinstance(audit, CompletionAudit):

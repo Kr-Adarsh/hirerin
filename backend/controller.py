@@ -459,6 +459,7 @@ Before voluntary finish, consider important untested higher-level conditions tha
 Finish early only when useful avenues are demonstrated, declined, or exhausted (you may put an alternative in continuation_question when present). Close neutrally without ratings.
 
 Return JSON matching the response schema. Put spoken_text last (empty string ONLY when action='listen').
+Use closing or farewell language ONLY when action='finish'; ask, probe and move_on must speak a question or prompt that continues the interview.
 No markdown, JSON aloud, recap, or repeated greeting in spoken_text.
 input_relation: answer (any substantive reply to the current question, even brief, partial, or mixed) | continuation (extends/corrects PREVIOUS answer; cannot mark an interrupted NEW question answered) | repeat | recovery (pure complaint/lost-audio meta with no answer) | other (ONLY pure social remark, pause/thinking request, or clarification request with NO answer).
 """
@@ -1146,6 +1147,34 @@ async def action_stream(models, messages, state, plan, *, provider="groq", on_to
                         emitted_phrase = True
                         yield "phrase", repeated["text"]
                         return
+                    if action.action == "move_on":
+                        # Pre-audio structural check: if no required question or follow-up slot remains,
+                        # verify completion using cached/bounded review and close cleanly instead of stranding.
+                        unaddressed_req = {q.id for q in plan.questions} - effective_covered
+                        declined_ids = {
+                            f["competency_id"]
+                            for f in state.get("exploration", [])
+                            if f.get("declined_answer_ids")
+                        }
+                        has_followup_slot = state.get("remaining_seconds", 0) > 0 and any(
+                            c.id not in declined_ids
+                            and followup_available(
+                                plan,
+                                state,
+                                LiveAction(
+                                    action="move_on",
+                                    objective_id=c.id,
+                                    assessment_anchor=action.assessment_anchor
+                                    if c.id == action.objective_id
+                                    else None,
+                                ),
+                            )
+                            for c in plan.competencies
+                        )
+                        if not unaddressed_req and not has_followup_slot:
+                            if metric:
+                                await metric("move_on_exhausted_to_finish", 1)
+                            action.action = "finish"
                     if action.action == "finish":
                         attention, reviewed_question = None, None
                         alternative = (

@@ -190,9 +190,11 @@ export default function Candidate({
           return;
         }
         if (event.type === "response_delay") {
-          // Keep active interview free of technical/provider delay banners.
+          // Stay honest instead of silently pretending to listen when no reply was generated.
           setError("");
-          setState("listening");
+          setResponseNotice("Still processing your answer…");
+          setShowRecoveryHint(true);
+          setState("thinking");
           return;
         }
         if (event.type === "error") {

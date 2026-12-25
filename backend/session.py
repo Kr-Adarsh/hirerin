@@ -22,7 +22,7 @@ from backend.controller import (
 from backend.conversation import exposed, question_context, recovery_only, requested_move_on
 from backend.coverage import next_unanswered_planned_question, requested_end, targeted_question
 from backend.db import Conflict, digest, now
-from backend.exploration import ProgressionError, followup_lineage
+from backend.exploration import ProgressionError, audit_completion, followup_lineage
 from backend.models import (
     AnalysisInput,
     AnalysisResult,
@@ -170,6 +170,9 @@ class VoiceSession:
         self.generation = 0
         self.response = None
         self.analyses = set()
+        self.completion_review = None
+        self.completion_task = None
+        self.completion_source_id = None
         self.send_lock = asyncio.Lock()
         self.transition_lock = asyncio.Lock()
         self.finish_lock = asyncio.Lock()
@@ -568,6 +571,12 @@ class VoiceSession:
         )
         if created:
             self.last_answer_mono = time.monotonic()
+            # Any new candidate turn invalidates an earlier background completion review.
+            if self.completion_review is not None:
+                self.completion_review = None
+            if self.completion_task and not self.completion_task.done():
+                self.completion_task.cancel()
+            self.completion_source_id = turn["id"]
         if not created:
             return
         if not self.ending and not self.silence_advancing:
@@ -843,12 +852,28 @@ class VoiceSession:
             ):
                 analysis = {**analysis, "suggested_probe": None, "open_questions": [], "historical": True}
             messages = live_context(attempt, turns, state, analysis)
+            reply_reserve = getattr(self.settings, "live_reply_reserve_seconds", 3.5)
             live_ceiling = min(
                 getattr(self.settings, "live_recovery_timeout_seconds", 9.0),
                 2 * self.settings.model_timeout + 1,
                 max(0.5, remaining),
             )
-            state["completion_review_timeout"] = min(self.settings.model_timeout, live_ceiling)
+            state["completion_review_timeout"] = max(
+                0.0, min(self.settings.model_timeout, live_ceiling - reply_reserve)
+            )
+            cached_review = self.completion_review
+            if (
+                cached_review
+                and last_candidate
+                and cached_review.get("source_turn_id") == last_candidate["id"]
+                and cached_review.get("revision") == attempt["revision"]
+                and cached_review.get("plan_version_id") == attempt["plan_version_id"]
+            ):
+                state["cached_completion_review"] = cached_review
+            else:
+                state["cached_completion_review"] = None
+                if cached_review:
+                    await self.metric("completion_review_stale_discarded", 1)
             await self.metric("response_context_ms", (time.monotonic() - started) * 1000)
             fallback_reason = None
             fallback_delivered = False
@@ -974,7 +999,9 @@ class VoiceSession:
                             base_delay=getattr(self.settings, "live_retry_base_seconds", 0.25),
                             max_delay=getattr(self.settings, "live_retry_max_seconds", 1.5),
                         )
-                        state["completion_review_remaining"] = budget.remaining
+                        state["completion_review_remaining"] = lambda: max(
+                            0.0, budget.remaining() - reply_reserve
+                        )
                         turn_schema = build_live_turn_schema(plan, state)
 
                         def _supports_kw(fn, name):
@@ -1330,6 +1357,14 @@ class VoiceSession:
                                         analysis_task = asyncio.create_task(self.analyze(last_candidate))
                                         self.analyses.add(analysis_task)
                                         analysis_task.add_done_callback(self.analyses.discard)
+                                    if (
+                                        not self.ending
+                                        and not self.closed
+                                        and not state.get("mandatory_pending")
+                                        and state.get("remaining_seconds", 0) > 0
+                                        and state.get("finish_review_required")
+                                    ):
+                                        self.schedule_completion_review(attempt, turns, last_candidate, state)
                             if generation != self.generation or self.closed:
                                 return
                             if action.objective_id:
@@ -1798,6 +1833,77 @@ class VoiceSession:
         except Exception as exc:
             log.warning("analyst_failed type=%s", type(exc).__name__)
 
+    def schedule_completion_review(self, attempt, turns, last_candidate, state):
+        if not last_candidate or self.ending or self.closed:
+            return
+        source_id = last_candidate["id"]
+        revision = attempt["revision"]
+        plan_version_id = attempt["plan_version_id"]
+        if (
+            self.completion_task
+            and not self.completion_task.done()
+            and self.completion_source_id == source_id
+        ):
+            return
+        if self.completion_task and not self.completion_task.done():
+            self.completion_task.cancel()
+        self.completion_source_id = source_id
+        self.completion_review = None
+        plan = Plan.model_validate(attempt["plan"])
+        bg_state = {
+            "remaining_seconds": state.get("remaining_seconds", 0),
+            "exploration": list(state.get("exploration", [])),
+            "exploration_questions": list(state.get("exploration_questions", [])),
+            "exploration_turns": list(state.get("exploration_turns", turns)),
+            "objective_id": state.get("objective_id"),
+            "completion_review_timeout": getattr(self.settings, "background_model_timeout", 20.0),
+        }
+
+        async def _run_review():
+            try:
+                attention, question = await audit_completion(
+                    self.models, [], bg_state, plan, metric=self.metric, background=True
+                )
+                current = await self.store.attempt(self.attempt_id)
+                if (
+                    self.closed
+                    or self.ending
+                    or not current
+                    or current["status"] != "active"
+                    or current["revision"] != revision
+                    or current["plan_version_id"] != plan_version_id
+                    or self.completion_source_id != source_id
+                ):
+                    await self.metric("completion_review_stale_discarded", 1)
+                    return
+                audit_data = bg_state.get("completion_audit") or {}
+                if audit_data.get("validation") in {"review_unavailable", "review_skipped_budget"}:
+                    return
+                self.completion_review = {
+                    "source_turn_id": source_id,
+                    "revision": revision,
+                    "plan_version_id": plan_version_id,
+                    "attention_id": attention.id if attention else None,
+                    "question": question,
+                    "audit": audit_data,
+                    "finish_guard": bg_state.get("finish_guard"),
+                    "generation_feedback": bg_state.get("generation_feedback"),
+                }
+                await self.metric("completion_review_cached", 1)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning("completion_review_bg_failed type=%s", type(exc).__name__)
+
+        task = asyncio.create_task(_run_review())
+        self.completion_task = task
+
+        def _clear(done_task):
+            if self.completion_task is done_task:
+                self.completion_task = None
+
+        task.add_done_callback(_clear)
+
     async def finish(self, reason):
         async with self.finish_lock:
             if self.closed:
@@ -1806,6 +1912,9 @@ class VoiceSession:
             if self.silence_task and self.silence_task is not asyncio.current_task():
                 self.silence_task.cancel()
                 await asyncio.wait([self.silence_task], timeout=1.5)
+            if self.completion_task and self.completion_task is not asyncio.current_task():
+                self.completion_task.cancel()
+                await asyncio.wait([self.completion_task], timeout=1.5)
             if self.input:
                 try:
                     async with asyncio.timeout(3):
@@ -1833,7 +1942,9 @@ class VoiceSession:
         )
         self.closed = True
         tasks = [
-            t for t in [self.response, *self.analyses, *self.retired] if t and t is not asyncio.current_task()
+            t
+            for t in [self.response, self.completion_task, *self.analyses, *self.retired]
+            if t and t is not asyncio.current_task()
         ]
         for task in tasks:
             task.cancel()

@@ -9,7 +9,20 @@ from psycopg.types.json import Jsonb
 
 from backend.conversation import INTERVIEW_META, RECOVERY, question_context, recovery_only
 from backend.db import now
-from backend.models import Evaluation, EvidenceAudit, NumericEvaluation, NumericReport, Plan
+from backend.models import (
+    AuditCheck,
+    ConditionEvidence,
+    Evaluation,
+    Evidence,
+    EvidenceAudit,
+    NumericAssessment,
+    NumericEvaluation,
+    NumericReport,
+    Plan,
+    Qualification,
+    SpanAudit,
+    SpanEvaluation,
+)
 from backend.providers import ProviderError
 from backend.scoring import summarize
 
@@ -861,56 +874,253 @@ def retained_report(plan, report, accepted, qualifications, issues):
     return report
 
 
-def audit_messages(plan, report, transcript):
-    qual_ids = {req: qid for qid, req in qualification_targets(plan).items()}
-    return [
-        {"role": "system", "content": AUDIT_POLICY + (NUMERIC_POLICY if plan.rubric_version == 2 else "")},
-        {
-            "role": "user",
-            "content": json.dumps(
-                {
-                    "plan": plan.model_copy(
-                        update={
-                            "competencies": [
-                                c
-                                for c in plan.competencies
-                                if c.id in {a.competency_id for a in report.assessments}
-                            ],
-                            "qualifications": [
-                                q.requirement for q in report.qualifications if q.status == "self_reported"
-                            ],
-                        }
-                    ).model_dump(),
-                    "audit_targets": [
-                        {
-                            "target": "criterion",
-                            "identity": r["criterion_id"],
-                            "description": r["selected_description"],
-                            "mandatory_conditions": r["mandatory_conditions"],
-                        }
-                        for r in rating_checks(plan, report)
-                    ]
-                    + [
-                        {
-                            "target": "qualification",
-                            "identity": qual_ids.get(q.requirement, q.requirement),
-                            "description": q.requirement,
-                            "mandatory_conditions": rubric_conditions(q.requirement),
-                        }
-                        for q in report.qualifications
-                        if q.status == "self_reported"
-                    ],
-                    "transcript": transcript,
-                    "assessment": report.model_dump(),
-                    "rating_checks": rating_checks(plan, report),
-                    "qualification_checks": [
-                        {**q.model_dump(), "id": qual_ids.get(q.requirement, q.requirement)}
-                        for q in report.qualifications
-                        if q.status == "self_reported"
-                    ],
+SPAN_POLICY = """
+Select evidence ONLY by referencing exact span_ids from evidence_spans (for example ["s4"] or ["s4", "s5"] for adjacent sentences).
+Never retype or paraphrase transcript quotes; Python copies the exact verbatim text from the cited span_ids.
+Cite only span_ids that logically support the claim. Do not invent span_ids.
+"""
+
+
+def _split_span_range(text, start, end, max_chars=280):
+    """Split an eligible span slice on sentence/clause boundaries without dropping characters."""
+    segment = text[start:end]
+    pieces = []
+    cursor = 0
+    for match in re.finditer(r"[.!?]+[\"’”']?\s+", segment):
+        cut = match.end()
+        piece = segment[cursor:cut].strip()
+        if piece:
+            rel_start = segment.find(piece, cursor)
+            pieces.append((start + rel_start, start + rel_start + len(piece)))
+        cursor = cut
+    tail = segment[cursor:].strip()
+    if tail:
+        rel_start = segment.find(tail, cursor)
+        pieces.append((start + rel_start, start + rel_start + len(tail)))
+    # Sub-split very long punctuation-free STT segments on word boundaries so citations stay focused.
+    refined = []
+    for p_start, p_end in pieces:
+        while p_end - p_start > max_chars:
+            cut = text.rfind(" ", p_start, p_start + max_chars)
+            if cut <= p_start:
+                break
+            left = text[p_start:cut].strip()
+            if left:
+                ls = text.find(left, p_start, cut)
+                refined.append((ls, ls + len(left)))
+            p_start = cut + 1
+            while p_start < p_end and text[p_start].isspace():
+                p_start += 1
+        if p_start < p_end:
+            rem = text[p_start:p_end].strip()
+            if rem:
+                rs = text.find(rem, p_start, p_end)
+                refined.append((rs, rs + len(rem)))
+    return refined or ([(start, end)] if text[start:end].strip() else [])
+
+
+def numbered_spans(turns):
+    """Build deterministic numbered sub-spans over reliable eligible candidate evidence_spans."""
+    catalog, span_map = [], {}
+    counter = 0
+    for turn in turns:
+        if turn.get("speaker") != "candidate":
+            continue
+        text = turn.get("text", "")
+        for range_idx, span in enumerate(evidence_spans(turn)):
+            for s_start, s_end in _split_span_range(text, span["start"], span["end"]):
+                counter += 1
+                sid = f"s{counter}"
+                entry = {
+                    "span_id": sid,
+                    "turn_id": turn["id"],
+                    "range_idx": range_idx,
+                    "start": s_start,
+                    "end": s_end,
+                    "text": text[s_start:s_end],
                 }
-            ),
-        },
+                span_map[sid] = entry
+                catalog.append({"span_id": sid, "turn_id": turn["id"], "text": entry["text"]})
+    return catalog, span_map
+
+
+def hydrate_span_ids(span_ids, span_map, turns):
+    """Resolve cited span_ids into exact verbatim (turn_id, quote) tuples, merging contiguous spans."""
+    by_id = {t["id"]: t for t in turns}
+    valid, unknown = [], []
+    seen_ids = set()
+    for raw_id in span_ids:
+        sid = str(raw_id).strip()
+        if sid in seen_ids:
+            continue
+        seen_ids.add(sid)
+        entry = span_map.get(sid)
+        if not entry:
+            unknown.append(sid)
+        else:
+            valid.append(entry)
+    valid.sort(key=lambda e: (e["turn_id"], e["range_idx"], e["start"]))
+    groups = []
+    for entry in valid:
+        turn = by_id.get(entry["turn_id"])
+        if not turn:
+            unknown.append(entry["span_id"])
+            continue
+        text = turn["text"]
+        if (
+            groups
+            and groups[-1][0] == entry["turn_id"]
+            and groups[-1][1] == entry["range_idx"]
+            and not text[groups[-1][3] : entry["start"]].strip()
+        ):
+            groups[-1] = (groups[-1][0], groups[-1][1], groups[-1][2], entry["end"])
+        else:
+            groups.append((entry["turn_id"], entry["range_idx"], entry["start"], entry["end"]))
+    hydrated = [(tid, by_id[tid]["text"][start:end]) for tid, _, start, end in groups]
+    return hydrated, unknown
+
+
+def hydrate_span_evaluation(raw, span_map, turns):
+    """Convert SpanEvaluation (span_ids) into persisted NumericEvaluation (exact turn_id + quote)."""
+    assessments, span_issues = [], {}
+    for item in raw.assessments:
+        evidence = []
+        for ref in item.evidence:
+            pairs, unknown = hydrate_span_ids(ref.span_ids, span_map, turns)
+            if unknown:
+                span_issues.setdefault(("criterion", item.competency_id), []).append(
+                    f"Unknown evidence span ID(s) in {item.competency_id}: {', '.join(unknown[:6])}."
+                )
+            for tid, quote in pairs:
+                evidence.append(Evidence(turn_id=tid, quote=quote, supports=ref.supports, kind=ref.kind))
+        assessments.append(
+            NumericAssessment(
+                competency_id=item.competency_id,
+                status=item.status,
+                rating=item.rating,
+                summary=item.summary,
+                evidence=evidence[:12],
+                next_question=item.next_question,
+            )
+        )
+    qualifications = []
+    for q in raw.qualifications:
+        if q.status == "self_reported":
+            pairs, unknown = hydrate_span_ids(q.span_ids, span_map, turns)
+            if unknown:
+                span_issues.setdefault(("qualification", q.requirement), []).append(
+                    f"Unknown evidence span ID(s) for qualification {q.requirement}: {', '.join(unknown[:6])}."
+                )
+            tid, quote = pairs[0] if pairs else (None, None)
+            qualifications.append(
+                Qualification(requirement=q.requirement, status=q.status, turn_id=tid, quote=quote)
+            )
+        else:
+            qualifications.append(Qualification(requirement=q.requirement, status=q.status))
+    report = NumericEvaluation(
+        rubric_version=2,
+        summary=raw.summary,
+        strengths=raw.strengths,
+        gaps=raw.gaps,
+        assessments=assessments,
+        qualifications=qualifications,
+        needs_review=raw.needs_review,
+    )
+    return report, span_issues
+
+
+def hydrate_span_audit(raw, span_map, turns):
+    """Convert SpanAudit (span_ids) into EvidenceAudit (exact turn_id + quote)."""
+    checks, span_issues = [], {}
+    for check in raw.checks:
+        conditions = []
+        for cond in check.conditions:
+            pairs, unknown = hydrate_span_ids(cond.span_ids, span_map, turns)
+            if unknown:
+                span_issues.setdefault((check.target, check.identity), []).append(
+                    f"Unknown audit span ID(s) in {check.identity}: {', '.join(unknown[:6])}."
+                )
+            ev = [
+                Evidence(
+                    turn_id=tid,
+                    quote=quote,
+                    supports=cond.supports or cond.condition,
+                    kind="conflicting" if cond.basis == "contradicted" else "supporting",
+                )
+                for tid, quote in pairs
+            ]
+            conditions.append(
+                ConditionEvidence(
+                    condition=cond.condition,
+                    basis=cond.basis,
+                    evidence=ev[:12],
+                    gap_independent=cond.gap_independent,
+                )
+            )
+        checks.append(
+            AuditCheck(
+                target=check.target,
+                identity=check.identity,
+                description=check.description,
+                conditions=conditions,
+                reviewed_turn_ids=check.reviewed_turn_ids,
+                lower_levels_considered=check.lower_levels_considered,
+                missing_conditions=check.missing_conditions,
+            )
+        )
+    return EvidenceAudit(unsupported=raw.unsupported, checks=checks), span_issues
+
+
+def audit_messages(plan, report, transcript, *, span_catalog=None):
+    qual_ids = {req: qid for qid, req in qualification_targets(plan).items()}
+    payload = {
+        "plan": plan.model_copy(
+            update={
+                "competencies": [
+                    c
+                    for c in plan.competencies
+                    if c.id in {a.competency_id for a in report.assessments}
+                ],
+                "qualifications": [
+                    q.requirement for q in report.qualifications if q.status == "self_reported"
+                ],
+            }
+        ).model_dump(),
+        "audit_targets": [
+            {
+                "target": "criterion",
+                "identity": r["criterion_id"],
+                "description": r["selected_description"],
+                "mandatory_conditions": r["mandatory_conditions"],
+            }
+            for r in rating_checks(plan, report)
+        ]
+        + [
+            {
+                "target": "qualification",
+                "identity": qual_ids.get(q.requirement, q.requirement),
+                "description": q.requirement,
+                "mandatory_conditions": rubric_conditions(q.requirement),
+            }
+            for q in report.qualifications
+            if q.status == "self_reported"
+        ],
+        "transcript": transcript,
+        "assessment": report.model_dump(),
+        "rating_checks": rating_checks(plan, report),
+        "qualification_checks": [
+            {**q.model_dump(), "id": qual_ids.get(q.requirement, q.requirement)}
+            for q in report.qualifications
+            if q.status == "self_reported"
+        ],
+    }
+    policy = AUDIT_POLICY + (NUMERIC_POLICY if plan.rubric_version == 2 else "")
+    if span_catalog is not None:
+        payload["evidence_spans"] = span_catalog
+        policy += SPAN_POLICY
+    return [
+        {"role": "system", "content": policy},
+        {"role": "user", "content": json.dumps(payload)},
     ]
 
 
@@ -919,37 +1129,43 @@ async def evaluate(models, attempt, turns):
     transcript = evaluation_transcript(turns)
     if not any(t["speaker"] == "candidate" and reliable(t) for t in transcript):
         return insufficient_report(plan, "No confirmed candidate answer was recorded.")
+    use_spans = plan.rubric_version == 2
+    span_catalog, span_map = numbered_spans(turns) if use_spans else ([], {})
+    user_payload = {
+        "plan": plan.model_dump(),
+        "transcript": transcript,
+        "finish_reason": attempt["finish_reason"],
+    }
+    policy = EVALUATION_POLICY + (NUMERIC_POLICY + SPAN_POLICY if use_spans else "")
+    if use_spans:
+        user_payload["evidence_spans"] = span_catalog
     messages = [
-        {
-            "role": "system",
-            "content": EVALUATION_POLICY + (NUMERIC_POLICY if plan.rubric_version == 2 else ""),
-        },
-        {
-            "role": "user",
-            "content": json.dumps(
-                {
-                    "plan": plan.model_dump(),
-                    "transcript": transcript,
-                    "finish_reason": attempt["finish_reason"],
-                }
-            ),
-        },
+        {"role": "system", "content": policy},
+        {"role": "user", "content": json.dumps(user_payload)},
     ]
     report = None
     accepted, qualifications = {}, {}
     validation_history = []
     for repair in range(2):
-        if plan.rubric_version == 2:
-            report = await models.structured(messages, NumericEvaluation, compact_schema=True)
+        span_issues = {}
+        if use_spans:
+            raw_eval = await models.structured(messages, SpanEvaluation, compact_schema=True)
+            report, span_issues = hydrate_span_evaluation(raw_eval, span_map, turns)
         else:
             report = await models.structured(messages, Evaluation)
-        snap_quotes(report, turns)
+            snap_quotes(report, turns)
         if plan.rubric_version == 2:
             # Freeze independently checked parts while the same transcript's rejected
             # targets get their single repair. A repair cannot erase accepted evidence.
             report.assessments = [accepted.get(a.competency_id, a) for a in report.assessments]
             report.qualifications = [qualifications.get(q.requirement, q) for q in report.qualifications]
             issues = scoped_evidence(report, plan, turns)
+            for key, reasons in span_issues.items():
+                if key[0] == "criterion" and key[1] in accepted:
+                    continue
+                if key[0] == "qualification" and key[1] in qualifications:
+                    continue
+                issues.setdefault(key, []).extend(reasons)
             auditable = report.model_copy(
                 update={
                     "assessments": [
@@ -978,12 +1194,22 @@ async def evaluate(models, attempt, turns):
                 or any(q.status == "self_reported" for q in auditable.qualifications)
             )
         ):
-            audit = await models.structured(
-                audit_messages(plan, auditable, transcript),
-                EvidenceAudit,
-                compact_schema=True,
-                provider="gemini",
-            )
+            if use_spans:
+                raw_audit = await models.structured(
+                    audit_messages(plan, auditable, transcript, span_catalog=span_catalog),
+                    SpanAudit,
+                    compact_schema=True,
+                    provider="gemini",
+                )
+                audit, audit_span_issues = hydrate_span_audit(raw_audit, span_map, turns)
+            else:
+                audit = await models.structured(
+                    audit_messages(plan, auditable, transcript),
+                    EvidenceAudit,
+                    compact_schema=True,
+                    provider="gemini",
+                )
+                audit_span_issues = {}
             descriptions = {
                 ("criterion", r["criterion_id"]): r["selected_description"]
                 for r in rating_checks(plan, auditable)
@@ -1014,6 +1240,13 @@ async def evaluate(models, attempt, turns):
                         snap_evidence(evidence, turns)
             if plan.rubric_version == 2:
                 issues.update(scoped_audit(audit, plan, auditable, turns))
+                for key, reasons in audit_span_issues.items():
+                    resolved_key = (
+                        (key[0], resolve_qualification_identity(plan, key[1]) or key[1])
+                        if key[0] == "qualification"
+                        else key
+                    )
+                    issues.setdefault(resolved_key, []).extend(reasons)
                 for assessment in auditable.assessments:
                     if (
                         "criterion",
@@ -1058,10 +1291,21 @@ async def evaluate(models, attempt, turns):
                 plan, "Evidence remained unsupported after one repair. Human review is required."
             )
         repair_payload = {"errors": errors}
-        hints = quote_repair_hints(report, turns)
-        if hints:
-            repair_payload["quote_hints"] = hints
-        messages.append({"role": "assistant", "content": report.model_dump_json()})
+        if use_spans:
+            repair_payload["instruction"] = (
+                "Cite ONLY valid span_ids from evidence_spans in your response; never retype quotes."
+            )
+            repair_payload["valid_span_ids"] = [s["span_id"] for s in span_catalog]
+        else:
+            hints = quote_repair_hints(report, turns)
+            if hints:
+                repair_payload["quote_hints"] = hints
+        messages.append(
+            {
+                "role": "assistant",
+                "content": (raw_eval.model_dump_json() if use_spans else report.model_dump_json()),
+            }
+        )
         messages.append(
             {
                 "role": "user",
