@@ -68,7 +68,7 @@ export default function SignIn() {
             )}
             {health && !health.google_configured && (
               <p className="notice">
-                Google sign-in is being configured. You can explore the public
+                Google sign-in is currently unavailable. You can explore the public
                 sample assessment now.
               </p>
             )}

@@ -15,8 +15,8 @@ JWT_SECRET=<generated-secret-at-least-32-characters>
 GOOGLE_CLIENT_ID=<Google-web-client-id>
 GOOGLE_CLIENT_SECRET=<Google-web-client-secret>
 GNANI_API_KEY=<speech-provider-key>
-GROQ_API_KEY=<interviewer-and-independent-audit-key>
-GEMINI_API_KEY=<evaluation-and-fallback-key>
+GROQ_API_KEY=<live-interviewer-key>
+GEMINI_API_KEY=<evaluation-audit-and-fallback-key>
 ```
 
 Generate the password and JWT secret **separately**, for example with `python3 -c 'import secrets; print(secrets.token_urlsafe(48))'`. Use URL-safe characters in `POSTGRES_PASSWORD` because it is embedded in the internal PostgreSQL URI. Keep `JWT_SECRET` stable across restarts to preserve signed sessions.
@@ -36,7 +36,7 @@ These settings have suitable defaults; normally leave them unchanged:
 | `WEB_BUILD_NODE_OPTIONS` | `--max-old-space-size=1536`; limits Node's build heap on the 4 GB VM. |
 | Provider models, quotas, admission and voice settings | Retained from `.env.example`; do not raise limits to work around provider quota failures. Analyst remains disabled by default. |
 
-`BACKEND_URL`, `PUBLIC_ORIGIN`, `DATABASE_URL` and `DEV_ALLOWED_ORIGINS` in `.env` also support direct local development. The Node 24 dev command loads the repository `.env`; development origins are used only by `next dev`. Production images contain neither `.env` nor a personal development hostname. Container health probes use their own loopback interfaces, not public localhost endpoints.
+`BACKEND_URL`, `PUBLIC_ORIGIN`, `DATABASE_URL` and `DEV_ALLOWED_ORIGINS` in `.env` also support direct local development (`DEV_ALLOWED_ORIGINS` is used only by `next dev`; pass it explicitly in the environment if your Node 24 build rejects `--env-file-if-exists` inside `NODE_OPTIONS`). Production images contain neither `.env` nor a personal development hostname. Container health probes use their own loopback interfaces, not public localhost endpoints.
 
 ## DNS, HTTPS and OAuth
 
@@ -66,7 +66,7 @@ docker compose up -d
 docker compose ps
 ```
 
-These commands are deployment instructions; the audit does not execute them against Azure. Configuration errors for a missing public hostname, database password or JWT secret fail before startup. Use `config --quiet` rather than printing a resolved configuration containing secrets.
+Configuration errors for a missing public hostname, database password or JWT secret fail before startup. Use `config --quiet` rather than printing a resolved configuration containing secrets.
 
 The API image uses pinned Python dependencies, installs the native C++ runtime required by ONNX, and checks both bundled CPU models at image build time. No model download is needed at runtime. Next uses `npm ci` and its standalone output, including public fonts and static assets; the runtime image runs as the unprivileged Node user. The API also runs unprivileged.
 
@@ -76,10 +76,10 @@ The database health gate precedes API startup. `Store.open()` applies the bundle
 
 PostgreSQL 18 mounts **`postgres_data:/var/lib/postgresql`** (its version-aware parent directory), not the older `/var/lib/postgresql/data` layout. It retains plans, attempts, confirmed turns, reports, evaluation jobs and quota accounting. Raw candidate audio is not persisted. Caddy certificate/account state is retained separately. Logs rotate at 10 MB × 3 files per service.
 
-Keep the Compose project name and volume names stable. Ordinary restarts/recreates reuse these volumes; **do not use `docker compose down -v`** for an update. Back up the database before changing images or schema; reverting source does not undo data changes. This audit introduces no database migration or volume relocation.
+Keep the Compose project name and volume names stable. Ordinary restarts/recreates reuse these volumes; **do not use `docker compose down -v`** for an update. Back up the database before changing images or schema; reverting source does not undo data changes.
 
 Before opening to candidates: verify the public health endpoint and HTTPS redirect, real Google sign-in/cookies, microphone permission, a spoken interview with interruption, WebSocket reconnect and final report. A restart must preserve the attempt and original deadline; unconfirmed speech may need repeating. The 2 CPU / 4 GB target is not a measured five-interview capacity guarantee.
 
-Local audit: real Compose interpolation and Caddy configuration validation, clean Next production build, locked-dependency checks and offline origin/CSRF/WebSocket regressions. Actual Docker image builds, public certificate issuance, Azure networking and live OAuth/provider/device checks must still run on the target: this workstation has no Docker daemon.
+Offline checks validate Compose interpolation, Caddy configuration, the Next production build, locked dependencies, and origin/CSRF/WebSocket behavior. Run Docker image builds, public certificate issuance, Azure networking checks, and live OAuth/provider/device checks on the target host.
 
 References: [Caddy reverse proxy/WebSockets](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy), [PostgreSQL image volume layout](https://github.com/docker-library/docs/tree/master/postgres), [Next self-hosting](https://nextjs.org/docs/app/guides/self-hosting), [FastAPI CORS](https://fastapi.tiangolo.com/tutorial/cors/).

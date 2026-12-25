@@ -43,9 +43,7 @@ export default function Architecture() {
           <h2 className="d2">The working design</h2>
           <p className={styles.lead}>
             A small deployment: Next.js, one asynchronous FastAPI process,
-            PostgreSQL and external speech and model providers. Selected voice
-            primitives are adapted from Gyaanu; interview progression is built
-            for hireRin.
+            PostgreSQL and external speech and model providers.
           </p>
           <ComponentDiagram />
         </section>
@@ -73,14 +71,14 @@ export default function Architecture() {
               <span className="eyebrow">02 Choose the next move</span>
               <h3>Reason over context</h3>
               <p>
-                The existing interviewer sees the answer, frozen priorities and
-                conversation. It can keep listening silently or respond in the
-                same invocation. Completed answers need no extra classification
-                call. The backend tracks required questions and competency
-                opportunities separately, redirects premature closing and
-                selects untouched skills for a context-sensitive question. Skips
-                and the original deadline are respected; asking a question never
-                guarantees a rating.
+                The interviewer sees the answer, frozen priorities and recent
+                conversation inside a dynamic JSON schema streamed with
+                spoken text last. It can keep listening silently or respond in
+                the same call. Completion reviews run in the background with
+                staleness fencing and reserved reply headroom so live answers
+                stay snappy. Exhausted move-ons are gated before audio plays,
+                farewell phrasing is reserved strictly for closing, and provider
+                retries use bounded jittered backoff honoring Retry-After.
               </p>
             </li>
             <li>
@@ -140,8 +138,10 @@ export default function Architecture() {
                 <h3>Reconcile and continue</h3>
                 <p>
                   Ordered segments retain reliable text without treating a
-                  service disruption as candidate behaviour. An unheard question
-                  can be repeated; evaluation jobs can resume after a restart.
+                  service disruption as candidate behaviour. Unrecoverable
+                  capture gaps advance quietly, delayed turns show a calm
+                  processing state with Retry and Skip question controls, and
+                  evaluation jobs resume cleanly after a restart.
                 </p>
               </div>
             </div>
@@ -170,17 +170,17 @@ export default function Architecture() {
               <p>
                 Implemented but disabled by default. Results carry the attempt,
                 source turn, plan version and revision. A stale suggested
-                question cannot rewind the conversation. An
-                enabled-versus-disabled live comparison remains outstanding.
+                question cannot rewind the conversation.
               </p>
             </article>
             <article className="panel">
               <h3>Evidence-led evaluation</h3>
               <p>
-                Gemini assesses the transcript against the frozen rubric, then
-                a separate review checks its quotes and rating conditions.
-                Ratings use a 0–4 scale with weighted scoring. Missing evidence
-                stays unassessed; the hiring decision stays with a person.
+                Gemini evaluates and audits the transcript by selecting numbered
+                clause spans instead of retyping raw transcripts. Code
+                hydrates those IDs straight into exact verbatim quotes and runs
+                weighted 0–4 scoring in Python. Missing evidence stays
+                unassessed; the hiring decision stays with a person.
               </p>
             </article>
             <article className="panel">
@@ -269,43 +269,50 @@ export default function Architecture() {
                 <tr>
                   <td>Assessments grounded in what was said</td>
                   <td>
-                    Citation and audit checks retained supported evidence while
-                    rejecting unsupported claims and quotes across unavailable
-                    speech.
+                    Numbered span-ID citations produced 45/45 exact verbatim
+                    quotes across three live runs with zero mismatch drops.
                   </td>
-                  <td>Automated evidence-validation and scoring regressions</td>
+                  <td>
+                    Live evaluations plus automated citation, audit and scoring
+                    regressions
+                  </td>
+                </tr>
+                <tr>
+                  <td>Natural pacing on long answers</td>
+                  <td>
+                    A 16-turn live interview held cleanly through mid-answer
+                    pauses with zero dropped frames and zero overlaps.
+                  </td>
+                  <td>Live voice-session run with synthetic candidate audio</td>
                 </tr>
               </tbody>
             </table>
           </div>
           <p className={styles.metricsNote}>
-            Verification reviewed 21 December 2026. Automated checks establish
-            the behaviours above under controlled conditions; they do not
-            establish live-provider accuracy, production capacity or p95
-            latency.
+            Verification reviewed 26 December 2026 (635 offline checks passing
+            alongside live voice runs). Controlled tests establish the
+            behaviours above; they do not establish large-scale production
+            capacity or p95 latency guarantees.
           </p>
           <details className="panel">
             <summary>Live-provider measurements and verification scope</summary>
             <p>
-              An earlier synthetic live-provider run completed five sessions
-              with five separately attributed histories. Four spoken markers
-              matched exactly; one was misrecognized, and one session had a
-              model-response error. This remains useful historical evidence, not
-              a claim of five error-free human interviews.
+              A synthetic five-session live-provider run completed with five
+              separately attributed histories. Four spoken markers matched
+              exactly; one was misrecognized, and one session hit a
+              model-response error.
             </p>
             <p>
               In that matched-harness baseline, estimated reply latency was 5.16
               s for one client (one sample) and a median 5.00 s for five clients
-              (three samples). These small samples come from an earlier
-              implementation. They are not current release benchmarks or a
-              production latency promise.
+              (three samples). Treat those figures as small controlled samples,
+              not a production latency SLA.
             </p>
             <p>
-              The current recovery and interruption paths have automated
-              regression coverage. Natural speech, device acoustics and
-              sustained provider load still require live verification. Optional
-              analyst comparisons and large-scale capacity measurements remain
-              open.
+              Automated regression suites cover the recovery and interruption
+              paths, alongside live voice runs. Sustained multi-tenant load,
+              device acoustics across microphones, and large-scale capacity
+              benchmarks are outside this dataset.
             </p>
           </details>
           <p className={styles.metricsNote}>

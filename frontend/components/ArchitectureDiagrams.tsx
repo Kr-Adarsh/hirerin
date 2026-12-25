@@ -156,7 +156,7 @@ export function ComponentDiagram() {
       y: 130,
       width: 200,
       title: "Groq",
-      lines: ["Live interviewer", "Gemini before first phrase"],
+      lines: ["Live interviewer (default)", "Quota-aware + Gemini fallback"],
       tone: "amber",
     },
     {
@@ -164,7 +164,7 @@ export function ComponentDiagram() {
       y: 235,
       width: 200,
       title: "Google Gemini",
-      lines: ["Final evaluation and audit", "Optional analyst: off"],
+      lines: ["Span-ID eval, audit & review", "Optional analyst: off"],
       tone: "amber",
     },
     {
@@ -232,7 +232,7 @@ export function TurnDiagram() {
       y: 202,
       from: 740,
       to: 270,
-      label: "Validated response OR silent listen",
+      label: "Structured JSON reply OR silent listen",
     },
     {
       y: 248,
