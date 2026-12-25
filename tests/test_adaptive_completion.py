@@ -393,8 +393,11 @@ async def test_unverified_finish_audit_cannot_reinstate_the_shallow_sufficiency_
         return audit
 
     model = Provider(dict(action="finish", objective_id="ml", completion_review=review(plan)), audit=invalid)
-    events = [e async for e in action_stream(model, messages, state, plan, provider=provider)]
-    assert events[0][1].action == "move_on" and all(CLOSING not in str(e) for e in events)
+    # Without a model-generated continuation, never emit CLOSING or a canned template;
+    # raise retryable response_delayed with regeneration feedback for a fresh LLM question.
+    with pytest.raises(ProviderError):
+        _ = [e async for e in action_stream(model, messages, state, plan, provider=provider)]
+    assert state.get("generation_feedback")
     assert len(model.audit_calls) == 1 and model.closed == [provider]
 
 

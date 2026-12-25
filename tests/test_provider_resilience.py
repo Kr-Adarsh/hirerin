@@ -808,8 +808,10 @@ async def test_post_coverage_fallback_and_completion_review_budget_guard():
             raise AssertionError("Should not invoke LLM with 0.4s left")
 
     criterion, q = await audit_completion(NoCallModel(), [], state, plan)
-    assert called == [] and criterion is not None and q is not None
+    # Without a model-generated alternative, never fabricate a canned template wrapping an earlier question.
+    assert called == [] and criterion is not None and q is None
     assert state["completion_audit"]["validation"] == "review_skipped_budget"
+    assert "never repeat or re-wrap" in state["generation_feedback"]
 
 
 def test_mixed_technical_recovery_preserved_and_clean_pending_complete_on_finish(client, monkeypatch):

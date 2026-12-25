@@ -118,17 +118,8 @@ def test_shared_depth_and_contextual_fallback_exhaustion():
         objective_id="ml",
         continuation_question="What alternatives would you consider for Foundational AI Concepts and why?",
     )
-    generated = []
-    for i in range(3):
-        question = continuation_question(plan, state, bad, plan.competencies[0])
-        if question:
-            generated.append(question)
-            state["exploration_questions"].append(
-                dict(state["exploration_questions"][0], turn_id=f"fallback-{i}", heard_text=question)
-            )
-    assert len(generated) == 1
-    assert all("supervised" in q and "Foundational AI Concepts" not in q for q in generated)
-    assert question is None
+    # Competency-label continuations are rejected without fabricating canned templates wrapping q1.
+    assert continuation_question(plan, state, bad, plan.competencies[0]) is None
 
 
 @pytest.mark.parametrize("provider", ["groq", "gemini"])

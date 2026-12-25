@@ -38,8 +38,12 @@ def test_jd_only_proposal_is_review_only_and_accepts_empty_new_draft(client, mon
     )
     assert response.status_code == 200, response.text
     assert response.json()["plan"]["role"] == "AI Engineer" and response.json()["revision"] == 7
-    assert json.loads(calls[0][1]["content"])["job_description"].startswith("Synthetic")
-    assert json.loads(calls[0][1]["content"])["time_budget"]["conversation_reserve_seconds"] == 60
+    payload = json.loads(calls[0][1]["content"])
+    assert payload["job_description"].startswith("Synthetic")
+    assert payload["time_budget"]["conversation_reserve_seconds"] == 60
+    assert payload["time_budget"]["default_duration_seconds"] == 300
+    assert "cap_seconds" not in payload["time_budget"]
+    assert "overrides current form defaults" in calls[0][0]["content"]
     assert client.get(f"/api/interviews/{draft['id']}").json()["draft"] == draft["draft"]
 
 
