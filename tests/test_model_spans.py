@@ -166,12 +166,24 @@ async def test_groq_spans_record_ordered_nonnegative_and_first_content_once(monk
         await model.close()
 
     names = [name for name, _ in recorded]
-    values = [ms for _, ms in recorded]
+    metrics = dict(recorded)
+    spans = {name: ms for name, ms in recorded if name.endswith("_ms")}
     assert output == "Hello world"
-    assert names == ["groq_slot_wait_ms", "groq_http_headers_ms", "groq_first_content_ms"]
-    assert all(isinstance(v, float) and v >= 0 for v in values)
-    assert values[0] > 0
-    assert values[1] <= values[2]
+    assert names == [
+        "provider_selected:groq",
+        "groq_context_estimated_tokens",
+        "groq_input_estimated_tokens",
+        "groq_output_reserve_tokens",
+        "groq_slot_wait_ms",
+        "groq_http_headers_ms",
+        "groq_first_content_ms",
+        "groq_actual_tokens",
+        "groq_usage_delta_tokens",
+    ]
+    assert all(isinstance(v, float) and v >= 0 for v in spans.values())
+    assert spans["groq_slot_wait_ms"] > 0
+    assert spans["groq_http_headers_ms"] <= spans["groq_first_content_ms"]
+    assert metrics["groq_actual_tokens"] == 9
     assert timeline.index("metadata") < timeline.index("metric:groq_first_content_ms")
     assert timeline.index("reasoning") < timeline.index("metric:groq_first_content_ms")
     assert timeline.index("usage") < timeline.index("metric:groq_first_content_ms")
@@ -228,11 +240,20 @@ async def test_gemini_spans_ignore_thought_and_metadata_and_emit_once(monkeypatc
         await model.close()
 
     names = [name for name, _ in recorded]
-    values = [ms for _, ms in recorded]
+    spans = {name: ms for name, ms in recorded if name.endswith("_ms")}
     assert output == "Hi there"
-    assert names == ["gemini_slot_wait_ms", "gemini_http_headers_ms", "gemini_first_content_ms"]
-    assert all(isinstance(v, float) and v >= 0 for v in values)
-    assert values[1] <= values[2]
+    assert names == [
+        "provider_selected:gemini",
+        "gemini_context_estimated_tokens",
+        "gemini_input_estimated_tokens",
+        "gemini_output_reserve_tokens",
+        "gemini_slot_wait_ms",
+        "gemini_http_headers_ms",
+        "gemini_first_content_ms",
+        "gemini_usage_unknown",
+    ]
+    assert all(isinstance(v, float) and v >= 0 for v in spans.values())
+    assert spans["gemini_http_headers_ms"] <= spans["gemini_first_content_ms"]
     assert timeline.index("usage") < timeline.index("metric:gemini_first_content_ms")
     assert timeline.index("thought") < timeline.index("metric:gemini_first_content_ms")
     assert timeline.index("empty") < timeline.index("metric:gemini_first_content_ms")
@@ -261,8 +282,15 @@ async def test_http_error_records_slot_and_headers_without_first_content(monkeyp
         await model.close()
 
     assert error.value.code == "provider_quota"
-    assert [name for name, _ in recorded] == ["groq_slot_wait_ms", "groq_http_headers_ms"]
-    assert all(isinstance(ms, float) and ms >= 0 for _, ms in recorded)
+    assert [name for name, _ in recorded] == [
+        "provider_selected:groq",
+        "groq_context_estimated_tokens",
+        "groq_input_estimated_tokens",
+        "groq_output_reserve_tokens",
+        "groq_slot_wait_ms",
+        "groq_http_headers_ms",
+    ]
+    assert all(isinstance(ms, float) and ms >= 0 for name, ms in recorded if name.endswith("_ms"))
     assert store.cooldowns
     assert model.pools["groq:shared"].inflight == 0
     assert model.pools["groq:shared"].foreground_waiters == 0
@@ -288,7 +316,14 @@ async def test_cancellation_after_headers_closes_response_and_leaves_slot(monkey
         task = asyncio.create_task(consume())
         await asyncio.wait_for(waiting.wait(), timeout=2)
         assert model.pools["groq:shared"].inflight == 1
-        assert [name for name, _ in recorded] == ["groq_slot_wait_ms", "groq_http_headers_ms"]
+        assert [name for name, _ in recorded] == [
+            "provider_selected:groq",
+            "groq_context_estimated_tokens",
+            "groq_input_estimated_tokens",
+            "groq_output_reserve_tokens",
+            "groq_slot_wait_ms",
+            "groq_http_headers_ms",
+        ]
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -338,11 +373,15 @@ async def test_cancellation_after_first_content_closes_response_and_leaves_slot(
 
     assert received == ["First"]
     assert [name for name, _ in recorded] == [
+        "provider_selected:gemini",
+        "gemini_context_estimated_tokens",
+        "gemini_input_estimated_tokens",
+        "gemini_output_reserve_tokens",
         "gemini_slot_wait_ms",
         "gemini_http_headers_ms",
         "gemini_first_content_ms",
     ]
-    assert all(isinstance(ms, float) and ms >= 0 for _, ms in recorded)
+    assert all(isinstance(ms, float) and ms >= 0 for name, ms in recorded if name.endswith("_ms"))
     assert stream.closed
     assert model.pools["gemini:shared"].inflight == 0
     assert model.pools["gemini:shared"].foreground_waiters == 0
