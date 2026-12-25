@@ -489,3 +489,97 @@ async def test_candidate_interruption_cancels_review_before_any_question_or_clos
     with pytest.raises(asyncio.CancelledError):
         await task
     assert cancelled.is_set() and not emitted and model.closed == ["groq"]
+
+
+async def test_cached_completion_review_avoids_live_llm_wait():
+    from backend.exploration import audit_completion
+
+    plan = frozen_plan()
+    state = {
+        "remaining_seconds": 300,
+        "cached_completion_review": {
+            "source_turn_id": "a1",
+            "revision": 3,
+            "plan_version_id": "pv1",
+            "attention_id": None,
+            "question": None,
+            "audit": {"decision": "finish", "reason": "All aspects verified."},
+            "finish_guard": "anchor_reviewed",
+            "generation_feedback": None,
+        },
+    }
+
+    class NeverCalled:
+        async def structured(self, *args, **kwargs):
+            raise AssertionError("Cached review should avoid calling the model")
+
+    metrics = []
+
+    async def metric(name, value):
+        metrics.append((name, value))
+
+    criterion, question = await audit_completion(NeverCalled(), [], state, plan, metric=metric)
+    assert (criterion, question) == (None, None)
+    assert state["finish_guard"] == "anchor_reviewed"
+    assert ("completion_review_cache_hit", 1) in metrics
+
+
+async def test_sync_completion_review_skips_when_reply_reserve_leaves_insufficient_time():
+    from backend.exploration import audit_completion
+
+    plan = frozen_plan()
+    state, _ = context(plan, three_answers(plan))
+    state["completion_review_remaining"] = lambda: 0.8  # e.g., 4.3s left - 3.5s reply_reserve
+    state["completion_review_timeout"] = 5.5
+
+    class NeverCalled:
+        async def structured(self, *args, **kwargs):
+            raise AssertionError("Review must skip cleanly instead of starving live reply")
+
+    metrics = []
+
+    async def metric(name, value):
+        metrics.append((name, value))
+
+    await audit_completion(NeverCalled(), [], state, plan, metric=metric)
+    assert state["completion_audit"]["validation"] == "review_skipped_budget"
+    assert ("completion_review_unavailable", 1) in metrics
+
+
+async def test_move_on_with_exhausted_slots_verifies_and_finishes_before_audio():
+    from backend.models import build_live_turn_schema
+
+    plan = frozen_plan().model_copy(update={"follow_up_depth": 0})
+    state, messages = context(plan, three_answers(plan))
+    state["cached_completion_review"] = {
+        "source_turn_id": "a3",
+        "revision": 4,
+        "plan_version_id": "pv1",
+        "attention_id": None,
+        "question": None,
+        "audit": {"decision": "finish", "reason": "All aspects covered."},
+        "finish_guard": "anchor_reviewed",
+        "generation_feedback": None,
+    }
+    schema = build_live_turn_schema(plan, state)
+    assert "ONLY allowed when action='finish'" in schema["properties"]["spoken_text"]["description"]
+
+    model = Provider(
+        dict(
+            action="move_on",
+            objective_id="prompt",
+            input_relation="answer",
+            assessment_anchor="meets",
+            spoken_text="Thank you for your time today.",
+        )
+    )
+    metrics = []
+
+    async def metric(name, value):
+        metrics.append((name, value))
+
+    events = [event async for event in action_stream(model, messages, state, plan, metric=metric)]
+    assert ("completion_review_cache_hit", 1) in metrics
+    assert any(k == "action" and v.action == "finish" for k, v in events)
+    assert any(k == "phrase" and v == CLOSING for k, v in events)
+    assert not any(k == "phrase" and "Thank you for your time today." in v for k, v in events)

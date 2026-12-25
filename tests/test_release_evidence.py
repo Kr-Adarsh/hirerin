@@ -3,8 +3,8 @@ import json
 from test_numeric_evaluation import plan, result, turn
 
 from backend.evaluation import evaluate, rating_checks
-from backend.models import EvidenceAudit, NumericEvaluation
-from tests.evaluation_fixtures import accepted_audit
+from backend.models import SpanAudit, SpanEvaluation
+from tests.evaluation_fixtures import accepted_span_audit, span_eval_from_report
 
 
 def test_audit_targets_the_selected_published_description_and_preserves_evidence_roles():
@@ -41,17 +41,17 @@ async def test_unsupported_qualification_and_corrected_conflict_use_existing_bou
     class Models:
         async def structured(self, messages, schema, **kwargs):
             calls.append((schema, messages))
-            if schema is EvidenceAudit:
+            if schema is SpanAudit:
                 payload = json.loads(messages[1]["content"])
                 assert payload["rating_checks"][0]["selected_description"] == frozen.competencies[0].partial
                 if len(calls) == 2:
-                    return EvidenceAudit(
+                    return SpanAudit(
                         unsupported=[
                             "Python experience is not asserted by the candidate quote; keep it uncertain."
                         ]
                     )
-                return accepted_audit(messages)
-            return bad if len(calls) == 1 else repaired
+                return accepted_span_audit(messages)
+            return span_eval_from_report(bad if len(calls) == 1 else repaired, messages)
 
     report = await evaluate(
         Models(),
@@ -59,10 +59,10 @@ async def test_unsupported_qualification_and_corrected_conflict_use_existing_bou
         [turn("answer", "I would enforce a database unique key.")],
     )
     assert [schema for schema, _ in calls] == [
-        NumericEvaluation,
-        EvidenceAudit,
-        NumericEvaluation,
-        EvidenceAudit,
+        SpanEvaluation,
+        SpanAudit,
+        SpanEvaluation,
+        SpanAudit,
     ]
     assert report.qualifications[0].status == "uncertain"
     assert report.assessments[0].rating == 2

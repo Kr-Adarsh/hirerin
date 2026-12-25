@@ -3,8 +3,8 @@ import copy
 import pytest
 
 from backend.evaluation import evaluate
-from backend.models import AuditRejection, EvidenceAudit, NumericEvaluation, Qualification
-from tests.evaluation_fixtures import accepted_audit
+from backend.models import AuditRejection, EvidenceAudit, NumericEvaluation, Qualification, SpanAudit
+from tests.evaluation_fixtures import accepted_span_audit, span_eval_from_report
 from tests.test_numeric_evaluation import plan as base_plan
 from tests.test_numeric_evaluation import turn
 
@@ -44,9 +44,9 @@ class Models:
     async def structured(self, messages, schema, **kwargs):
         self.calls.append(schema)
         self.providers.append(kwargs.get("provider", "gemini"))
-        if schema is not EvidenceAudit:
-            return copy.deepcopy(next(self.reports))
-        audit = accepted_audit(messages)
+        if schema is not SpanAudit:
+            return span_eval_from_report(copy.deepcopy(next(self.reports)), messages)
+        audit = accepted_span_audit(messages)
         if self.reject:
             self.reject(audit, messages)
         return audit
@@ -83,9 +83,9 @@ async def test_one_rejected_target_does_not_erase_audited_partial_credit(failure
             elif failure == "inferred_basis":
                 check.conditions[0].basis = "inferred"
             elif failure == "bad_quote":
-                check.conditions[0].evidence[0].quote = "Invented quote."
+                check.conditions[0].span_ids = ["invalid:quote"]
         # Real model output is parsed into this schema before evaluation sees it.
-        parsed = EvidenceAudit.model_validate(audit.model_dump())
+        parsed = SpanAudit.model_validate(audit.model_dump())
         audit.unsupported = parsed.unsupported
 
     models = Models([report, report], reject)

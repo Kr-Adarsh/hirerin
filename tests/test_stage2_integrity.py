@@ -190,8 +190,11 @@ async def test_verified_partial_answer_remains_assessable_without_trusting_missi
 
     class Models:
         async def structured(self, messages, schema, **kwargs):
-            if schema is EvidenceAudit:
-                audit = accepted_audit(messages)
+            from backend.models import SpanAudit
+            from tests.evaluation_fixtures import accepted_span_audit, span_eval_from_report
+
+            if schema is SpanAudit:
+                audit = accepted_span_audit(messages)
                 audit.checks[0].conditions[0].gap_independent = True
                 return audit
             payload = json.loads(messages[1]["content"])
@@ -199,7 +202,7 @@ async def test_verified_partial_answer_remains_assessable_without_trusting_missi
                 payload["transcript"][0]["evidence_spans"][0]["text"]
                 == "I would enforce a database unique key."
             )
-            return result(2)
+            return span_eval_from_report(result(2), messages)
 
     report = await evaluate(
         Models(), {"plan": plan().model_dump(), "finish_reason": "candidate_end"}, [candidate]
@@ -718,14 +721,19 @@ async def test_qualification_ids_reconciled_evidence_retained_narrative_and_clea
 
     class Models:
         async def structured(self, messages, schema, **kwargs):
-            if schema is EvidenceAudit:
-                return accepted_audit(messages)
+            from backend.models import SpanAudit
+            from tests.evaluation_fixtures import accepted_span_audit, span_eval_from_report
+
+            if schema is SpanAudit:
+                return accepted_span_audit(messages)
             calls["n"] += 1
             if calls["n"] == 1:
                 bad = result(3)
                 bad.assessments[0].evidence[0].quote = "invented quote"
-                return bad
-            return result(3)
+                return span_eval_from_report(bad, messages)
+            good = result(3)
+            good.assessments[0].evidence[0].turn_id = "ans"
+            return span_eval_from_report(good, messages)
 
     clean = await evaluate(
         Models(),
