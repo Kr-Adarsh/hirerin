@@ -91,6 +91,7 @@ Do not repeat a question already answered comprehensively. Prefer important new 
 For ambiguity, ask a neutral clarification; for a brief correct answer probe a practical consequence, example or alternative.
 Never reveal the expected answer, name a missing mechanism as a hint, or penalize needing a neutral prompt for detail.
 Repeated difficulty or clear basic errors can establish a reasonable present ceiling, rather than endlessly testing advanced variants.
+Do not open a new exceeds question on the same narrow sub-topic that has already been probed multiple times or where the candidate noted repetition; pick an untested aspect or competency instead, or treat the demonstrated level as sufficient.
 Distinguish that observed limit from simply not asking. An untested higher-level detail is not a demonstrated weakness.
 Honour a question skip by choosing a different aspect; an explicit broad topic decline ends that topic. Recovery comments and uncertain speech
 cannot establish inability. A candidate who independently answered all worthwhile aspects can finish early.
@@ -240,7 +241,7 @@ async def audit_completion(models, messages, state, plan, *, metric=None):
         if metric:
             await metric("completion_review_unavailable", 1)
         state["generation_feedback"] = (
-            "Insufficient live time budget for completion review. Ask a concrete unresolved rubric aspect using existing history; do not finish early."
+            "Insufficient live time budget for completion review. Ask one natural, unasked question about an unresolved rubric aspect instead of closing now; never repeat or re-wrap an earlier question."
         )
         return contextual_alternative(plan, state, None, first)
     if metric:
@@ -305,7 +306,7 @@ async def audit_completion(models, messages, state, plan, *, metric=None):
         if metric:
             await metric("completion_review_unavailable", 1)
         state["generation_feedback"] = (
-            "Completion review was unavailable. Preserve the saved answer and ask a concrete unresolved rubric aspect using its history. Do not repeat a completed question or its example."
+            "Completion review was unavailable. Ask one natural, unasked question about an unresolved rubric aspect instead of closing now; never repeat or re-wrap an earlier question."
         )
         return contextual_alternative(plan, state, None, first)
     finally:
@@ -485,7 +486,7 @@ def contextual_alternative(plan, state, action, preferred):
 
 
 def continuation_question(plan, state, action, criterion, *, fallback=True):
-    """Reuse the model's alternative in the same call; never release closing text."""
+    """Reuse the model's alternative in the same call; never fabricate templated re-asks or closing text."""
     seen = {" ".join(q["heard_text"].split()).casefold() for q in state.get("exploration_questions", [])}
     question = voice_question(action.continuation_question.strip())
     if (
@@ -504,33 +505,6 @@ def continuation_question(plan, state, action, criterion, *, fallback=True):
         )
     ):
         return question
-    if not fallback:
-        return None
-    previous = next(
-        (
-            q
-            for q in reversed(state.get("exploration_questions", []))
-            if q["objective_id"] == criterion.id and q["action"] in {"ask", "probe", "move_on"}
-        ),
-        None,
-    )
-    if not previous:
-        return None
-    root = next(
-        (q for q in state.get("exploration_questions", []) if q["lineage_id"] == previous["lineage_id"]),
-        previous,
-    )
-    concrete = root["heard_text"].removeprefix(
-        "[Playback interrupted; wording generated, not fully confirmed heard] "
-    )
-    concrete = concrete.rstrip("?. ").replace("?", "")
-    if len(concrete) > 180:
-        return None
-    templates = (
-        f"Thinking about “{concrete}”, could you explain a concrete example of your approach?",
-        f"For “{concrete}”, how would you verify your approach, and what could go wrong?",
-    )
-    for text in templates[1:] if re.search(r"\bexamples?\b", concrete, re.I) else templates:
-        if " ".join(text.split()).casefold() not in seen:
-            return text
+    # Never re-wrap an earlier question into a canned template; let the caller retry the LLM
+    # for a fresh, context-aware question on an untested rubric aspect.
     return None

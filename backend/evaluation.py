@@ -1068,8 +1068,12 @@ async def evaluate(models, attempt, turns):
                 "content": (
                     "Repair these evidence errors without inventing evidence. "
                     "Preserve unaffected assessments. Rejecting a higher anchor does not erase "
-                    "demonstrated partial knowledge; compare lower published descriptions before "
-                    "selecting insufficient_evidence. A missing safeguard is not a demonstrated error: "
+                    "demonstrated partial knowledge; if a condition of the selected rating has "
+                    "missing, inferred, or contradicted support, lower the rating to the highest "
+                    "lower published level (0-3) whose conditions are ALL directly/equivalently "
+                    "supported by verified quotes rather than keeping the rejected higher rating. "
+                    "Only choose insufficient_evidence when no lower level is supported. "
+                    "A missing safeguard is not a demonstrated error: "
                     + json.dumps(repair_payload)
                 ),
             }
