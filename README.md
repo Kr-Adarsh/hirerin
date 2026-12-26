@@ -106,4 +106,4 @@ Live provider checks require explicit `HIRERIN_LIVE=1`.
 
 ---
 
-[Architecture walkthrough](docs/architecture.md) · [Azure deployment guide](deploy/README.md) · [Live app](https://hirerin.duckdns.org/) · [MIT License](LICENSE)
+[Architecture walkthrough](docs/architecture.md) · [Azure deployment guide](deploy/README.md) · [Live app](https://hirerin.duckdns.org/) · [PolyForm Noncommercial License 1.0.0](LICENSE)
